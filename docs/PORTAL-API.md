@@ -563,7 +563,7 @@ To browse the API instead, open any Swagger UI against
 
 ## The client
 
-The reference implementation is **`VpnHood.AppLib.Portal`** in the [VpnHood] repo —
+The reference implementation is **`VpnHood.AppLogic.Portal`** in the [VpnHood] repo —
 `PortalApiClient` (the typed stub; problem+json surfaces as the toolkit's
 standard `ApiException`, machine code in `Data["Code"]`),
 `PortalAuthenticationProvider` (sessions), `PortalAccountProvider` (the account

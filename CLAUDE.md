@@ -74,7 +74,7 @@ sign-in, and for in-app purchases if it sells them), and it updates on its own s
 ## Cross-repo contract
 
 - The client apps talk to `api.php` (the "VpnHood Portal API" client lives in the
-  VpnHood repo, `VpnHood.AppLib.Portal`). The contract is `modules/addons/vpnhoodiap/
+  VpnHood repo, `VpnHood.AppLogic.Portal`). The contract is `modules/addons/vpnhoodiap/
   openapi.json` — served at `GET /openapi.json` — with `docs/PORTAL-API.md` as its
   narrative. Changing an endpoint means changing api.php, openapi.json, PORTAL-API.md
   and that client in the SAME change set.
