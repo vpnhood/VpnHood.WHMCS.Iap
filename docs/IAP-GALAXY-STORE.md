@@ -60,7 +60,9 @@ item: its more menu (the three dots) → **Instant Server Notification Url (ISN)
 Samsung's notifications (Instant Server Notifications) are JWTs, signed by Samsung with the IAP key: purchases,
 renewals, cancellations, grace periods and refunds. Each is only a pointer: the addon reads the subscription from
 Samsung's API before it changes anything, so a repeat, or one out of order, changes nothing. Samsung has no list of
-refunds to read: a refund whose notification never came is found by the nightly refresh of every live purchase.
+refunds to read: a refund is booked against the order its notification names, and the service ends only when
+Samsung's subscription status says it no longer runs. The nightly refresh of every live purchase finds a subscription
+that ended, and a refunded first order; a renewal refunded without its notification is not found.
 
 ## 4. Send a test notification — and verify it arrived
 

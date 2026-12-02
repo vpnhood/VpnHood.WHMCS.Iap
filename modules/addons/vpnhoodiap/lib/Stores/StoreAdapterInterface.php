@@ -15,7 +15,8 @@ if (!defined('WHMCS') && !defined('VPNHOODIAP_TEST')) {
  * provisioning, api.php or webhook.php changes.
  *
  * Every method receives the mod_vpnhood_iap_apps row ($app) it operates for —
- * adapters are stateless; credentials come decrypted inside $app['credentials'].
+ * adapters are stateless; $app['credentials'] holds the store's credentials encrypted (IapRepository::decryptSecret
+ * opens them).
  */
 interface StoreAdapterInterface
 {

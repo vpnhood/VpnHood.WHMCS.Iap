@@ -98,9 +98,10 @@ class GalaxyStoreAdapter implements StoreAdapterInterface
         $packageName = self::audience($claims);
         $eventTime = isset($claims['iat']) ? (int) $claims['iat'] : null;
 
-        // Samsung gives no message id: the event, its purchase and its time name one delivery
+        // Samsung gives no message id: the app, the event, its purchase and its time name one delivery (the app too,
+        // as two apps' TEST events of one second would be alike)
         $purchaseKey = self::firstPurchaseId($event, $data);
-        $messageId = hash('sha256', $event . '|' . ($purchaseKey ?? '') . '|'
+        $messageId = hash('sha256', ($packageName ?? '') . '|' . $event . '|' . ($purchaseKey ?? '') . '|'
             . ($data['renewedOrderId'] ?? $data['refundedOrderId'] ?? $data['orderId'] ?? $data['newOrderId'] ?? '')
             . '|' . ($eventTime ?? ''));
 
@@ -148,12 +149,10 @@ class GalaxyStoreAdapter implements StoreAdapterInterface
     private function fetchRecord(array $app, string $purchaseId): PurchaseRecord
     {
         $client = ($this->apiClientFactory)($app);
+
+        // the receipt of the purchase ID given: the transaction whose state (taken, or canceled) is asked about
         $receipt = $client->getReceipt($purchaseId);
-        $status = strtolower((string) ($receipt['status'] ?? ''));
-        if (!in_array($status, ['success', 'cancel'], true)) {
-            throw new \RuntimeException('Samsung does not know this purchase: '
-                . (string) ($receipt['errorMessage'] ?? $receipt['errorCode'] ?? $status));
-        }
+        self::requireKnown($receipt, 'this purchase');
         if ((string) ($receipt['packageName'] ?? '') !== (string) $app['package_name']) {
             throw new \RuntimeException('The purchase belongs to another app.');
         }
@@ -162,44 +161,90 @@ class GalaxyStoreAdapter implements StoreAdapterInterface
             throw new \RuntimeException('The receipt names no item.');
         }
 
-        $isSubscription = strcasecmp((string) ($receipt['itemType'] ?? ''), 'Subscription') === 0;
-        $subscription = $isSubscription ? $client->getSubscription($purchaseId) : null;
-        $firstPurchaseId = (string) ($subscription['subscriptionFirstPurchaseID'] ?? $purchaseId);
+        // only an item Samsung names as a one-time one is taken as one: a missing or new item type is read as a
+        // subscription, whose status then decides, so no answer of Samsung's grants an entitlement without an end
+        $itemType = strtolower(str_replace([' ', '-', '_'], '', (string) ($receipt['itemType'] ?? '')));
+        $subscription = in_array($itemType, ['consumable', 'nonconsumable'], true)
+            ? null
+            : $client->getSubscription($purchaseId);
 
-        // a renewal's purchase ID: the first purchase's receipt carries the account and the acknowledgement
-        if ($firstPurchaseId !== $purchaseId) {
-            $firstReceipt = $client->getReceipt($firstPurchaseId);
-            if (in_array(strtolower((string) ($firstReceipt['status'] ?? '')), ['success', 'cancel'], true)) {
-                $receipt = $firstReceipt;
+        $firstPurchaseId = $purchaseId;
+        $ownerReceipt = $receipt;
+        if ($subscription !== null) {
+            $firstPurchaseId = (string) ($subscription['subscriptionFirstPurchaseID'] ?? '');
+            if ($firstPurchaseId === '' || (string) ($subscription['subscriptionStatus'] ?? '') === '') {
+                throw new \RuntimeException("Samsung's subscription status names no first purchase or no status.");
+            }
+
+            // a renewal's purchase ID: the first purchase's receipt carries the account and the acknowledgement, and
+            // without it the purchase cannot be told apart from another account's, so it is asked again later
+            if ($firstPurchaseId !== $purchaseId) {
+                $ownerReceipt = $client->getReceipt($firstPurchaseId);
+                self::requireKnown($ownerReceipt, "the subscription's first purchase");
             }
         }
 
-        $isTest = strtoupper((string) ($receipt['mode'] ?? '')) === 'TEST'
+        $isTest = strtoupper((string) ($ownerReceipt['mode'] ?? $receipt['mode'] ?? '')) === 'TEST'
             || strtoupper((string) ($subscription['realMode'] ?? 'Y')) === 'N';
 
         $record = $subscription !== null
-            ? $this->mapSubscription($firstPurchaseId, $itemId, $receipt, $subscription, $isTest)
+            ? $this->mapSubscription($firstPurchaseId, $itemId, $receipt, $ownerReceipt, $subscription, $isTest)
             : $this->mapItem($purchaseId, $itemId, $receipt, $isTest);
 
-        // a canceled transaction is a refunded one: Samsung took the charge back
+        // a canceled transaction is a refunded one: Samsung took that charge back, and the record names it so the
+        // refund is booked against that order. Whether the service goes on is Samsung's subscription status, read
+        // the same whichever of its purchase IDs is asked about; a one-time item has no other state than its receipt
         if (strtolower((string) ($receipt['status'] ?? '')) === 'cancel') {
+            // a refund is booked by its order: one Samsung names no order for is asked again, not lost
+            $refundedOrderId = trim((string) ($receipt['orderId'] ?? ''));
+            if ($refundedOrderId === '') {
+                throw new \RuntimeException('Samsung reports the purchase canceled but names no order.');
+            }
             $record = $record->with(
-                state: PurchaseRecord::STATE_REVOKED,
-                refundedOrderId: isset($receipt['orderId']) ? (string) $receipt['orderId'] : null,
+                state: $subscription === null ? PurchaseRecord::STATE_REVOKED : $record->state,
+                refundedOrderId: $refundedOrderId,
                 refundShare: 100000,
             );
         }
         return $record;
     }
 
-    private function mapSubscription(string $firstPurchaseId, string $itemId, array $receipt, array $subscription,
-        bool $isTest): PurchaseRecord
+    /** A receipt Samsung answered with "success" or "cancel"; "fail" (or anything else) is an unknown purchase. */
+    private static function requireKnown(array $receipt, string $what): void
+    {
+        $status = strtolower((string) ($receipt['status'] ?? ''));
+        if (!in_array($status, ['success', 'cancel'], true)) {
+            throw new \RuntimeException("Samsung does not know $what: "
+                . (string) ($receipt['errorMessage'] ?? $receipt['errorCode'] ?? $status));
+        }
+    }
+
+    /**
+     * $receipt is the transaction asked about, $ownerReceipt the first purchase's (the same one for a first purchase):
+     * the account and the acknowledgement are the first purchase's.
+     */
+    private function mapSubscription(string $firstPurchaseId, string $itemId, array $receipt, array $ownerReceipt,
+        array $subscription, bool $isTest): PurchaseRecord
     {
         $now = $this->now ?? time();
         $endDate = self::gmtTime($subscription['subscriptionEndDate'] ?? null);
         $graceEnd = self::gmtTime($subscription['gracePeriodEndDate'] ?? null);
         $inGrace = strtoupper((string) ($subscription['gracePeriodYN'] ?? 'N')) === 'Y';
-        $active = strtoupper((string) ($subscription['subscriptionStatus'] ?? '')) === 'ACTIVE';
+        $status = strtoupper((string) ($subscription['subscriptionStatus'] ?? ''));
+        $active = $status === 'ACTIVE';
+
+        // only Samsung's two states, each with an end that can be read, decide: an unknown state, or one without
+        // its end, is asked again later rather than read as entitled or as ended
+        if (!in_array($status, ['ACTIVE', 'CANCEL'], true)) {
+            throw new \RuntimeException("Unknown Samsung subscription status '$status'.");
+        }
+        if ($endDate === null) {
+            throw new \RuntimeException("Samsung's subscription status has no readable end date.");
+        }
+        // in grace, the service runs to the grace's end, past the paid one
+        if ($active && $inGrace && $graceEnd === null) {
+            throw new \RuntimeException("Samsung's subscription is in grace with no readable grace end.");
+        }
 
         $state = match (true) {
             $active && $inGrace                 => PurchaseRecord::STATE_IN_GRACE,
@@ -208,28 +253,42 @@ class GalaxyStoreAdapter implements StoreAdapterInterface
             default                             => PurchaseRecord::STATE_EXPIRED,
         };
 
-        // the price of the latest payment, as the store charged it
+        // the order and its price: the latest payment's, as the store charged it; without the latest order, the
+        // transaction asked about with its own amount. A latest order without its price takes the receipt's amount
+        // only when the receipt is that order: another order's would book a wrong one
         $price = (array) (((array) ($subscription['price'] ?? []))[0] ?? []);
+        if (isset($subscription['latestOrderId'])) {
+            $orderId = (string) $subscription['latestOrderId'];
+            $sameOrder = $orderId !== '' && $orderId === (string) ($receipt['orderId'] ?? '');
+            if (isset($price['localPrice'])) {
+                $amount = (string) $price['localPrice'];
+                $currency = isset($price['localCurrencyCode']) ? (string) $price['localCurrencyCode'] : null;
+            } else {
+                $amount = $sameOrder && isset($receipt['paymentAmount']) ? (string) $receipt['paymentAmount'] : null;
+                $currency = $sameOrder && isset($receipt['currencyCode']) ? (string) $receipt['currencyCode'] : null;
+            }
+        } else {
+            $orderId = isset($receipt['orderId']) ? (string) $receipt['orderId'] : null;
+            $amount = isset($receipt['paymentAmount']) ? (string) $receipt['paymentAmount'] : null;
+            $currency = isset($receipt['currencyCode']) ? (string) $receipt['currencyCode'] : null;
+        }
 
         return new PurchaseRecord(
             store: self::STORE,
             purchaseKey: $firstPurchaseId,
-            storeOrderId: isset($subscription['latestOrderId']) ? (string) $subscription['latestOrderId']
-                : (isset($receipt['orderId']) ? (string) $receipt['orderId'] : null),
+            storeOrderId: $orderId,
             storeProductId: (string) ($subscription['itemID'] ?? $itemId),
             basePlanId: '',
-            obfuscatedUid: self::accountId($receipt),
+            obfuscatedUid: self::accountId($ownerReceipt),
             state: $state,
             expiryTimeUnix: $inGrace && $graceEnd !== null ? max($graceEnd, (int) $endDate) : $endDate,
             autoRenewing: $active,
-            acknowledged: strtoupper((string) ($receipt['acknowledgeYN'] ?? 'N')) === 'Y',
+            acknowledged: strtoupper((string) ($ownerReceipt['acknowledgeYN'] ?? 'N')) === 'Y',
             linkedPurchaseKey: null,
             isTest: $isTest,
-            amount: isset($price['localPrice']) ? (string) $price['localPrice']
-                : (isset($receipt['paymentAmount']) ? (string) $receipt['paymentAmount'] : null),
-            currency: isset($price['localCurrencyCode']) ? (string) $price['localCurrencyCode']
-                : (isset($receipt['currencyCode']) ? (string) $receipt['currencyCode'] : null),
-            raw: ['receipt' => $receipt, 'subscription' => $subscription],
+            amount: $amount,
+            currency: $amount !== null ? $currency : null,
+            raw: ['receipt' => $receipt, 'firstReceipt' => $ownerReceipt, 'subscription' => $subscription],
         );
     }
 

@@ -94,17 +94,26 @@ class GalaxyStoreApiClient
 
     /**
      * Tells Samsung the subscription is delivered. Idempotent: a purchase already acknowledged is success, as the
-     * pipeline repeats this at every refresh until Samsung has it.
+     * pipeline repeats this at every refresh until Samsung has it. A refused call is success only where the receipt
+     * says Samsung has the acknowledgement (its wording for "already done" is not a contract).
      */
     public function acknowledge(string $purchaseId): void
     {
         try {
-            $this->call('PATCH', '/iap/v6/applications/' . rawurlencode($this->packageName)
+            $answer = $this->call('PATCH', '/iap/v6/applications/' . rawurlencode($this->packageName)
                 . '/purchases/' . rawurlencode($purchaseId), json_encode(['action' => 'acknowledge']));
-        } catch (\RuntimeException $e) {
-            if (stripos($e->getMessage(), 'already') === false) {
-                throw $e;
+            // Samsung's success is its code "0000"; any other answer is checked against the receipt
+            if ((string) ($answer['code'] ?? '') === '0000') {
+                return;
             }
+            $failure = new \RuntimeException('Galaxy Store gave no success code for the acknowledgement.');
+        } catch (\RuntimeException $e) {
+            $failure = $e;
+        }
+
+        $receipt = $this->getReceipt($purchaseId);
+        if (strtoupper((string) ($receipt['acknowledgeYN'] ?? 'N')) !== 'Y') {
+            throw $failure;
         }
     }
 
@@ -130,6 +139,12 @@ class GalaxyStoreApiClient
         if ($response['status'] < 200 || $response['status'] >= 300) {
             $reason = (string) ($json['message'] ?? $json['error']['message'] ?? substr($response['body'], 0, 300));
             throw new \RuntimeException("Galaxy Store API error (HTTP {$response['status']}): $reason");
+        }
+
+        // an answer that is not JSON is no answer: read as empty, a subscription's status would say it expired
+        if (!is_array($response['json'] ?? null) && trim((string) $response['body']) !== '') {
+            throw new \RuntimeException("Galaxy Store API answered with no JSON (HTTP {$response['status']}): "
+                . substr((string) $response['body'], 0, 300));
         }
 
         // the IAP APIs answer 200 with a code of their own: "0000" is success

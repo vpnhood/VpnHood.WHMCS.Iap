@@ -85,6 +85,8 @@ function gsAdapter(array &$log, string $privatePem, array $receipts, ?array $sub
     if ($subscription !== null) {
         $responses[] = ['match' => '/purchases/subscriptions/', 'response' => ['status' => 200, 'body' => '', 'json' => $subscription]];
     }
+    // Samsung's success for an acknowledgement
+    $responses[] = ['match' => '/purchases/' . GS_FIRST, 'response' => ['status' => 200, 'body' => '', 'json' => ['code' => '0000', 'message' => 'Success']]];
     // one client, whose requests land in the caller's log (an arrow function would log into its own copy)
     $client = new GalaxyStoreApiClient(gsServiceAccount($privatePem), GS_PACKAGE, gsFakeHttp($log, $responses));
     return new GalaxyStoreAdapter(
@@ -140,15 +142,47 @@ test('galaxy: a 401 mints a new token once and repeats the call', function () us
     assertSame(2, count($tokenCalls), 'a second token after the 401');
 });
 
-test("galaxy: acknowledge PATCHes the purchase and takes Samsung's 'already' as done", function () use ($gsAccountPrivatePem) {
+test("galaxy: acknowledge PATCHes the purchase; a refusal is done only where the receipt says acknowledged", function () use ($gsAccountPrivatePem) {
     $log = [];
+    $refusal = ['match' => '/purchases/first', 'response' => ['status' => 200, 'body' => '', 'json' => ['code' => '9204', 'message' => 'Already acknowledged']]];
     $client = new GalaxyStoreApiClient(gsServiceAccount($gsAccountPrivatePem), GS_PACKAGE, gsFakeHttp($log, [
-        ['match' => '/purchases/first', 'response' => ['status' => 200, 'body' => '', 'json' => ['code' => '9204', 'message' => 'Already acknowledged']]],
+        $refusal,
+        ['match' => 'receipt?purchaseID=first', 'response' => ['status' => 200, 'body' => '', 'json' => gsReceipt(['acknowledgeYN' => 'Y'])]],
     ]));
     $client->acknowledge('first0000purchase');
     $call = array_values(array_filter($log, fn ($r) => $r['method'] === 'PATCH'))[0];
     assertTrue(str_contains($call['url'], '/iap/v6/applications/' . GS_PACKAGE . '/purchases/first0000purchase'), 'acknowledge URL shape');
     assertSame(['action' => 'acknowledge'], json_decode($call['body'], true));
+
+    // a refusal the receipt does not back (say, "already refunded") stays a failure
+    $client = new GalaxyStoreApiClient(gsServiceAccount($gsAccountPrivatePem), GS_PACKAGE, gsFakeHttp($log, [
+        ['match' => '/purchases/first', 'response' => ['status' => 200, 'body' => '', 'json' => ['code' => '9205', 'message' => 'Already refunded']]],
+        ['match' => 'receipt?purchaseID=first', 'response' => ['status' => 200, 'body' => '', 'json' => gsReceipt(['acknowledgeYN' => 'N'])]],
+    ]));
+    assertThrows(fn () => $client->acknowledge('first0000purchase'), \RuntimeException::class, '9205');
+
+    // an answer without Samsung's success code is checked against the receipt too
+    $client = new GalaxyStoreApiClient(gsServiceAccount($gsAccountPrivatePem), GS_PACKAGE, gsFakeHttp($log, [
+        ['match' => '/purchases/first', 'response' => ['status' => 200, 'body' => '{}', 'json' => []]],
+        ['match' => 'receipt?purchaseID=first', 'response' => ['status' => 200, 'body' => '', 'json' => gsReceipt(['acknowledgeYN' => 'N'])]],
+    ]));
+    assertThrows(fn () => $client->acknowledge('first0000purchase'), \RuntimeException::class, 'success code');
+
+    // "0000" is done without a second read
+    $log = [];
+    $client = new GalaxyStoreApiClient(gsServiceAccount($gsAccountPrivatePem), GS_PACKAGE, gsFakeHttp($log, [
+        ['match' => '/purchases/first', 'response' => ['status' => 200, 'body' => '', 'json' => ['code' => '0000']]],
+    ]));
+    $client->acknowledge('first0000purchase');
+    assertSame(0, count(array_filter($log, fn ($r) => str_contains($r['url'], 'receipt?'))), 'no receipt read after a success');
+});
+
+test('galaxy: a 2xx answer that is not JSON fails the call, not an empty status', function () use ($gsAccountPrivatePem) {
+    $log = [];
+    $client = new GalaxyStoreApiClient(gsServiceAccount($gsAccountPrivatePem), GS_PACKAGE, gsFakeHttp($log, [
+        ['match' => '/purchases/subscriptions/', 'response' => ['status' => 200, 'body' => '<html>maintenance</html>', 'json' => null]],
+    ]));
+    assertThrows(fn () => $client->getSubscription('p-1'), \RuntimeException::class, 'no JSON');
 });
 
 test('galaxy: an IAP error code in a 200 answer fails the call', function () use ($gsAccountPrivatePem) {
@@ -221,10 +255,101 @@ test('galaxy: canceled, expired, in grace, test and refunded subscriptions map t
     assertSame(true, $map(['mode' => 'TEST'], [])->isTest);
     assertSame(true, $map([], ['realMode' => 'N'])->isTest);
 
-    $refunded = $map(['status' => 'cancel', 'orderId' => 'S20261201USA0000001'], []);
-    assertSame(PurchaseRecord::STATE_REVOKED, $refunded->state);
+    // a refunded order is named for the refund's booking; Samsung's status says whether the service ends
+    $refunded = $map(['status' => 'cancel', 'orderId' => 'S20261201USA0000001'],
+        ['subscriptionStatus' => 'CANCEL', 'subscriptionEndDate' => gmdate('Y-m-d H:i:s', time() - 60)]);
+    assertSame(PurchaseRecord::STATE_EXPIRED, $refunded->state);
     assertSame('S20261201USA0000001', $refunded->refundedOrderId);
     assertSame(100000, $refunded->refundShare);
+
+    // a one-time item has only its receipt: canceled is revoked
+    $item = gsAdapter($log, $gsAccountPrivatePem, [GS_FIRST => gsReceipt(['itemType' => 'Non-consumable', 'status' => 'cancel', 'orderId' => 'S9'])], null)
+        ->verifyPurchase(gsApp(), ['purchaseId' => GS_FIRST]);
+    assertSame(PurchaseRecord::STATE_REVOKED, $item->state);
+    assertSame('S9', $item->refundedOrderId);
+});
+
+test('galaxy: an unknown subscription status, or a canceled one without its end, is asked again, not guessed', function () use ($gsAccountPrivatePem) {
+    $log = [];
+    $unknown = gsAdapter($log, $gsAccountPrivatePem, [GS_FIRST => gsReceipt()], gsSubscription(['subscriptionStatus' => 'PAUSED']));
+    assertThrows(fn () => $unknown->verifyPurchase(gsApp(), ['purchaseId' => GS_FIRST]), \RuntimeException::class, 'Unknown');
+    $noEnd = gsAdapter($log, $gsAccountPrivatePem, [GS_FIRST => gsReceipt()], gsSubscription(['subscriptionStatus' => 'CANCEL', 'subscriptionEndDate' => null]));
+    assertThrows(fn () => $noEnd->verifyPurchase(gsApp(), ['purchaseId' => GS_FIRST]), \RuntimeException::class, 'end date');
+    $graceNoEnd = gsAdapter($log, $gsAccountPrivatePem, [GS_FIRST => gsReceipt()],
+        gsSubscription(['gracePeriodYN' => 'Y', 'subscriptionEndDate' => gmdate('Y-m-d H:i:s', time() - 3600)]));
+    assertThrows(fn () => $graceNoEnd->verifyPurchase(gsApp(), ['purchaseId' => GS_FIRST]), \RuntimeException::class, 'grace end');
+    $refundNoOrder = gsAdapter($log, $gsAccountPrivatePem, [GS_FIRST => gsReceipt(['status' => 'cancel', 'orderId' => ''])], gsSubscription());
+    assertThrows(fn () => $refundNoOrder->verifyPurchase(gsApp(), ['purchaseId' => GS_FIRST]), \RuntimeException::class, 'no order');
+});
+
+test('galaxy: a refund names its order; the service follows the subscription, whichever ID is asked', function () use ($gsAccountPrivatePem) {
+    $log = [];
+    $receipts = [
+        GS_RENEWAL => gsReceipt(['status' => 'cancel', 'orderId' => 'S2', 'obfuscatedAccountId' => null]),
+        GS_FIRST   => gsReceipt(['orderId' => 'S1']),
+    ];
+    // the renewal refunded while Samsung still runs the subscription: the refund is named, the state is Samsung's
+    $byRenewal = gsAdapter($log, $gsAccountPrivatePem, $receipts, gsSubscription(['latestOrderId' => 'S2']))
+        ->verifyPurchase(gsApp(), ['purchaseId' => GS_RENEWAL]);
+    assertSame(PurchaseRecord::STATE_ACTIVE, $byRenewal->state);
+    assertSame('S2', $byRenewal->refundedOrderId);
+    assertSame(GS_UID, $byRenewal->obfuscatedUid, "the account is the first purchase's");
+
+    // the same store state read by the first purchase gives the same state
+    $byFirst = gsAdapter($log, $gsAccountPrivatePem, $receipts, gsSubscription(['latestOrderId' => 'S2']))
+        ->refresh(gsApp(), GS_FIRST, 'vpnhood_1_month_subscription');
+    assertSame($byRenewal->state, $byFirst->state);
+
+    // once Samsung ends it, both read it ended
+    $ended = gsSubscription(['latestOrderId' => 'S2', 'subscriptionStatus' => 'CANCEL', 'subscriptionEndDate' => gmdate('Y-m-d H:i:s', time() - 60)]);
+    assertSame(PurchaseRecord::STATE_EXPIRED, gsAdapter($log, $gsAccountPrivatePem, $receipts, $ended)->verifyPurchase(gsApp(), ['purchaseId' => GS_RENEWAL])->state);
+    assertSame(PurchaseRecord::STATE_EXPIRED, gsAdapter($log, $gsAccountPrivatePem, $receipts, $ended)->refresh(gsApp(), GS_FIRST, 'x')->state);
+});
+
+test("galaxy: a renewal whose first purchase Samsung cannot answer is refused, not attributed to the renewal", function () use ($gsAccountPrivatePem) {
+    $log = [];
+    $adapter = gsAdapter($log, $gsAccountPrivatePem, [
+        GS_RENEWAL => gsReceipt(['obfuscatedAccountId' => null, 'orderId' => 'S2']),
+        GS_FIRST   => ['status' => 'fail', 'errorMessage' => 'temporarily unavailable'],
+    ], gsSubscription(['latestOrderId' => 'S2']));
+    assertThrows(fn () => $adapter->verifyPurchase(gsApp(), ['purchaseId' => GS_RENEWAL]), \RuntimeException::class, 'first purchase');
+});
+
+test('galaxy: no answer of Samsung grants an entitlement without an end', function () use ($gsAccountPrivatePem) {
+    $log = [];
+    // no item type: the subscription's status decides, and a canceled one past its end is expired
+    $noType = gsAdapter($log, $gsAccountPrivatePem, [GS_FIRST => gsReceipt(['itemType' => null])],
+        gsSubscription(['subscriptionStatus' => 'CANCEL', 'subscriptionEndDate' => gmdate('Y-m-d H:i:s', time() - 60)]))
+        ->verifyPurchase(gsApp(), ['purchaseId' => GS_FIRST]);
+    assertSame(PurchaseRecord::STATE_EXPIRED, $noType->state);
+    assertTrue(!$noType->isEntitled(), 'expired');
+
+    // an item type that only looks like a one-time one is read as a subscription too
+    $odd = gsAdapter($log, $gsAccountPrivatePem, [GS_FIRST => gsReceipt(['itemType' => 'Consumable2'])],
+        gsSubscription(['subscriptionStatus' => 'CANCEL', 'subscriptionEndDate' => gmdate('Y-m-d H:i:s', time() - 60)]))
+        ->verifyPurchase(gsApp(), ['purchaseId' => GS_FIRST]);
+    assertSame(PurchaseRecord::STATE_EXPIRED, $odd->state);
+
+    // a running subscription without a readable end, or without its first purchase, is refused
+    $noEnd = gsAdapter($log, $gsAccountPrivatePem, [GS_FIRST => gsReceipt()], gsSubscription(['subscriptionEndDate' => 'soon']));
+    assertThrows(fn () => $noEnd->verifyPurchase(gsApp(), ['purchaseId' => GS_FIRST]), \RuntimeException::class, 'end date');
+    $noFirst = gsAdapter($log, $gsAccountPrivatePem, [GS_FIRST => gsReceipt()], gsSubscription(['subscriptionFirstPurchaseID' => null]));
+    assertThrows(fn () => $noFirst->verifyPurchase(gsApp(), ['purchaseId' => GS_FIRST]), \RuntimeException::class, 'first purchase');
+});
+
+test('galaxy: the latest order without its price books no amount', function () use ($gsAccountPrivatePem) {
+    $log = [];
+    $record = gsAdapter($log, $gsAccountPrivatePem, [GS_FIRST => gsReceipt(['paymentAmount' => '1.99'])],
+        gsSubscription(['latestOrderId' => 'S2', 'price' => null]))->refresh(gsApp(), GS_FIRST, 'vpnhood_1_month_subscription');
+    assertSame('S2', $record->storeOrderId);
+    assertSame(null, $record->amount, 'the first order\'s 1.99 is not the renewal\'s price');
+    assertSame(null, $record->currency);
+
+    // the receipt asked about is the latest order: its own amount is that order's
+    $same = gsAdapter($log, $gsAccountPrivatePem, [GS_FIRST => gsReceipt(['orderId' => 'S1', 'paymentAmount' => '1.99'])],
+        gsSubscription(['latestOrderId' => 'S1', 'price' => null]))->refresh(gsApp(), GS_FIRST, 'vpnhood_1_month_subscription');
+    assertSame('1.99', $same->amount);
+    assertSame('USD', $same->currency);
 });
 
 test('galaxy: a base64 account id that decodes to a UUID is taken as the UUID', function () use ($gsAccountPrivatePem) {
@@ -278,6 +403,13 @@ test('galaxy: notifications verify with the IAP key and map to events on the fir
         'itemId' => 'vpnhood_1_month_subscription', 'firstPurchaseId' => GS_FIRST, 'renewedOrderId' => 'S2', 'renewedPurchaseId' => GS_RENEWAL,
     ], ['iat' => $renewed->eventTimeUnix]), []);
     assertSame($renewed->messageId, $again->messageId, 'a redelivery has the same id');
+
+    // two apps' TEST events of one second are two deliveries
+    $otherApp = ['id' => 8, 'store' => 'galaxystore', 'package_name' => 'com.vpnhood.client.android', 'credentials' => ''];
+    $at = ['iat' => $test->eventTimeUnix, 'nbf' => $test->eventTimeUnix];
+    $testHere = $adapter->parseNotification(gsApp(), [], gsNotification($gsIapPrivatePem, 'TEST', [], $at), []);
+    $testThere = $adapter->parseNotification($otherApp, [], gsNotification($gsIapPrivatePem, 'TEST', [], $at + ['aud' => ['com.vpnhood.client.android']]), []);
+    assertTrue($testHere->messageId !== $testThere->messageId, 'the app is part of the id');
 });
 
 test('galaxy: a notification signed by another key, for another app, or from another issuer is refused', function () use ($gsAccountPrivatePem, $gsIapPrivatePem, $gsIapPublicPem) {
