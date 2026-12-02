@@ -77,19 +77,32 @@ class EntitlementService
             throw new ApiException('This purchase is being processed. Try again shortly.', 503, 'purchase_in_progress');
         }
         try {
-            return $this->redeemLocked($app, $record, $user, $adapter);
+            return $this->redeemLocked($app, $record, $user, $adapter, $sessionUser !== null, $clientLanguage);
         } finally {
             Capsule::select('SELECT RELEASE_LOCK(?)', [$lockName]);
         }
     }
 
     /** The lock-holding body of redeem(). */
-    private function redeemLocked(array $app, PurchaseRecord $record, ?array $user, StoreAdapterInterface $adapter): array
+    private function redeemLocked(array $app, PurchaseRecord $record, ?array $user, StoreAdapterInterface $adapter,
+        bool $bySession, ?string $clientLanguage): array
     {
             $row = (array) Capsule::table('mod_vpnhood_iap_purchases')
                 ->where('store', $record->store)
                 ->where('purchase_key', $record->purchaseKey)
                 ->first();
+
+            // ---- holder guard (client path), under the lock: the ledger's holder is whose the purchase
+            // is. It settles what the attribution check above cannot: two first redemptions racing, two
+            // restores taking over one erased owner's purchase, and a store whose attribution names
+            // whichever account the app chose (the Microsoft Store's key), where a held purchase must not
+            // move to another account. An erased holder's purchase goes over by relinkErasedOwner's rules.
+            if ($bySession && $row['user_id'] !== null && (int) $row['user_id'] !== (int) $user['id']) {
+                if (!$this->handOverFromErased((int) $row['id'], (int) $row['user_id'], $record, $user)) {
+                    throw new ApiException('This purchase belongs to a different account.', 403, 'purchase_account_mismatch');
+                }
+                $row['user_id'] = (int) $user['id'];
+            }
 
             // webhook-driven re-provisioning has no session and old records may
             // carry no uid — the ledger row remembers who bought it
@@ -113,8 +126,14 @@ class EntitlementService
                     // just RESUBSCRIBED arrives on this same purchase_key carrying a new future
                     // expiry, and the account snapshot reads the LEDGER's expiry
                     // (isStoreStillCharging). A hold the store recovered from re-enables the
-                    // service, and the term follows the store's paid time either way.
-                    $this->updateRow($row, ['status' => 'provisioned', 'last_error' => null], $record);
+                    // service, and the term follows the store's paid time either way. The charge
+                    // the ledger last booked stays: a renewal a restore sees first is still the
+                    // nightly reconciliation's to book (RenewalService), which a new charge id
+                    // here would hide from it. A ledger that never had one takes the record's:
+                    // its first order was booked under the purchase key, and the same period's
+                    // id arriving late is no renewal.
+                    $this->updateRow($row, ['status' => 'provisioned', 'last_error' => null,
+                        'store_order_id' => $row['store_order_id'] ?? $record->storeOrderId], $record);
                     if ($serviceStatus === 'Suspended') {
                         (new OrderProvisioner($this->repo))->unsuspendService($serviceId);
                     }
@@ -427,13 +446,21 @@ class EntitlementService
         if ((int) $row->user_id === (int) $sessionUser['id']) {
             return true; // this account already took it over — repeat restore
         }
+        return $this->handOverFromErased((int) $row->id, (int) $row->user_id, $record, $sessionUser);
+    }
 
+    /**
+     * relinkErasedOwner's rules 2 and 3, and the hand-over: the ledger row goes to the session account only
+     * while it is still the erased holder's, so of two restores racing one wins.
+     */
+    private function handOverFromErased(int $rowId, int $holderId, PurchaseRecord $record, array $sessionUser): bool
+    {
         // rule 2 — the remembered owner must be gone AND journalled as deleted
-        if ($this->repo->getUser((int) $row->user_id) !== null) {
+        if ($this->repo->getUser($holderId) !== null) {
             return false;
         }
         $ownerWasErased = Capsule::table('mod_vpnhood_iap_deletions')
-            ->where('user_id', (int) $row->user_id)
+            ->where('user_id', $holderId)
             ->exists();
         if (!$ownerWasErased) {
             return false;
@@ -452,12 +479,16 @@ class EntitlementService
             return false;
         }
 
-        Capsule::table('mod_vpnhood_iap_purchases')
-            ->where('id', (int) $row->id)
+        $moved = Capsule::table('mod_vpnhood_iap_purchases')
+            ->where('id', $rowId)
+            ->where('user_id', $holderId)
             ->update(['user_id' => (int) $sessionUser['id'], 'updated_at' => date('Y-m-d H:i:s')]);
+        if ($moved !== 1) {
+            return false;
+        }
         $this->repo->log(null, 'purchase.relinked', '', 0,
-            ['store' => $record->store, 'purchase' => (int) $row->id,
-                'erased_user' => (int) $row->user_id, 'new_user' => (int) $sessionUser['id']],
+            ['store' => $record->store, 'purchase' => $rowId,
+                'erased_user' => $holderId, 'new_user' => (int) $sessionUser['id']],
             'restore after account deletion: the ledger row was handed to the new account');
         return true;
     }

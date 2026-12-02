@@ -610,7 +610,7 @@
             "$ref": "#/components/responses/RateLimited"
           },
           "502": {
-            "description": "Provisioning failed downstream (`provisioning_failed`). Nothing is left half-created and the purchase is not acknowledged, so it is safe to retry.",
+            "description": "Provisioning failed downstream (`provisioning_failed`), or the store did not answer while the proof was checked (`upstream_error`). Nothing is left half-created and the purchase is not acknowledged, so it is safe to retry.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1663,11 +1663,14 @@
         "properties": {
           "storeIdKey": {
             "type": "string",
-            "description": "A purchase Store ID key the app made after the purchase with a service ticket (`POST /v1/billing/service-tickets`) and the session's `userId` as the publisher user id (`StoreContext.GetCustomerPurchaseIdAsync`). Microsoft gives the app no receipt: this key is the proof. Its user id must equal the session's `userId`."
+            "description": "A purchase Store ID key the app made after the purchase with a service ticket (`POST /v1/billing/service-tickets`) and the session's `userId` as the publisher user id (`StoreContext.GetCustomerPurchaseIdAsync`). Microsoft gives the app no receipt: this key is the proof. Its user id must equal the session's `userId`, and a subscription already redeemed stays with the account it was redeemed into."
           },
           "productId": {
-            "type": "string",
-            "description": "The subscription add-on's Store ID (`StoreProduct.StoreId`), when the app has it. Without it, the portal takes the key holder's newest live subscription: the one just bought, or the one a restore is after."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The subscription add-on's Store ID (`StoreProduct.StoreId`) on a purchase. A restore sends none, or null: the portal takes the key holder's newest live subscription that no other account holds."
           }
         }
       },

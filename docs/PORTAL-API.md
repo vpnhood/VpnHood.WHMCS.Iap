@@ -214,14 +214,16 @@ Three properties worth knowing before integrating:
   acts on *that*. A forged body buys nothing. Each store has its own proof: Google Play's
   `purchaseToken`, the App Store's signed transaction (`jws`), Galaxy Store's `purchaseId`,
   the Microsoft Store's purchase Store ID key (`storeIdKey`; the add-on's Store ID as
-  `productId` where the app has it, else the holder's newest live subscription): Microsoft
-  gives the app no receipt, and the key is what it reads the buyer's subscriptions with.
-  The portal keeps the key and renews it before its 30 days.
+  `productId` on a purchase, none on a restore, which takes the holder's newest live
+  subscription): Microsoft gives the app no receipt, and the key is what it reads the
+  buyer's subscriptions with. The portal keeps the key and renews it before its 30 days.
 - **The buyer must be the signed-in user.** The purchase's store attribution
   (`obfuscatedAccountId` on Google Play and Galaxy Store, `appAccountToken` on Apple, the
   Store ID key's user id on the Microsoft Store) must equal the session's `userId`, or the
   call fails with `purchase_account_mismatch`. A stolen purchase token cannot be
-  redeemed into another account. A Google Play resubscription made in the store's
+  redeemed into another account. A Microsoft Store key names whichever account the app
+  made it for, so there the first account a subscription is redeemed into holds it, and
+  a key made later for another account fails the same way. A Google Play resubscription made in the store's
   subscription center after a lapse carries no attribution of its own: it belongs to the
   account that held the lapsed subscription.
 - **Redeeming twice is safe.** The store purchase key is the idempotency anchor: a
@@ -310,6 +312,7 @@ keep the money for.
 | `store_not_supported` | 501 | Known store, not implemented on this portal — and 403 from `GET /v1/billing/plans` for a store-distributed app |
 | `provisioning_failed` | 502 | Downstream provisioning failed; nothing half-created, safe to retry |
 | `deletion_failed` | 502 | Anonymization or invoice cleanup failed; nothing partial, safe to retry |
+| `upstream_error` | 502 | The store did not answer while checking a purchase's proof, or would not issue a service ticket; the proof was not judged, safe to retry |
 | `purchase_in_progress` | 503 | Another request is redeeming this same purchase; retry shortly |
 | `unavailable` | 503 | `GET /v1/account`: the selected code is briefly unavailable; retry shortly |
 | `internal_error` | 500 | Unexpected; recorded in the module log |
@@ -356,8 +359,9 @@ ones may be added.
 `GET /v1/system/status` 30 per min,
 `DELETE /v1/account` 5 per 5 min, and the restore credential's assertion-options 120 per
 5 min. These count per IP address and per account as well: `PUT /v1/account/access-code`
-10 per 5 min, `POST /v1/account/access-code/rejected` 30 per 5 min, and the
-restore-credential registration pair 10 per 5 min.
+10 per 5 min, `POST /v1/account/access-code/rejected` 30 per 5 min,
+`POST /v1/billing/service-tickets` 30 per 5 min, and the restore-credential registration
+pair 10 per 5 min.
 
 ## The ranking, and the one upload slot
 

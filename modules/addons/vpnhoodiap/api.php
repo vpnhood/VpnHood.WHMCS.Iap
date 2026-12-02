@@ -735,11 +735,31 @@ function vpnhoodiap_createPurchase(IapRepository $repo, array $request): array
     try {
         $record = $adapter->verifyPurchase($app, $proof);
     } catch (\RuntimeException $e) {
+        // a store that did not answer has not judged the proof: a paid purchase is never called invalid for it
+        if ($e->getCode() === IapRepository::RETRY_LATER) {
+            $repo->log((int) $user['id'], $request['route'], $request['ip'], 502, $packageName, $e->getMessage());
+            throw new ApiException('The store could not be reached. Try again shortly.', 502, 'upstream_error');
+        }
         $repo->log((int) $user['id'], $request['route'], $request['ip'], 400, $packageName, $e->getMessage());
         throw new ApiException('The purchase could not be validated with the store.', 400, 'purchase_invalid');
     }
 
-    $entitlement = (new EntitlementService($repo))->redeem($app, $record, $user, $adapter, vpnhoodiap_clientLanguage());
+    try {
+        $entitlement = (new EntitlementService($repo))->redeem($app, $record, $user, $adapter, vpnhoodiap_clientLanguage());
+    } finally {
+        // Microsoft answers about a subscription only for its holder's key: kept once the redemption, whatever its
+        // outcome, has settled who holds the subscription. A key not kept is the operator's to know, never a
+        // change to what the redemption answers
+        if ($adapter instanceof MicrosoftStoreAdapter) {
+            try {
+                $adapter->keepKey($app, $record, (string) $proof['storeIdKey']);
+            } catch (\Throwable $e) {
+                $repo->log((int) $user['id'], 'microsoft.key', $request['ip'], 500, $record->purchaseKey, $e->getMessage());
+                $repo->alert("vpnhoodiap: the Store ID key of Microsoft subscription {$record->purchaseKey} could not be "
+                    . 'kept, so the nightly check cannot read it until the holder restores again: ' . $e->getMessage());
+            }
+        }
+    }
     return [201, $entitlement['state']];
 }
 
@@ -751,10 +771,11 @@ function vpnhoodiap_createPurchase(IapRepository $repo, array $request): array
  *
  *   { storeId: "microsoft", packageName } → 201 { serviceTicket, expiresAt }
  */
-function vpnhoodiap_createServiceTicket(IapRepository $repo, array $request): array
+function vpnhoodiap_createServiceTicket(IapRepository $repo, array &$request): array
 {
     $user = (new SessionService())->resolve(vpnhoodiap_bearerToken());
-    vpnhoodiap_rateLimit($repo, $request, 30, 300);
+    $request['logUserId'] = (int) $user['id'];
+    vpnhoodiap_rateLimit($repo, $request, 30, 300, (int) $user['id']);
 
     $storeId = (string) ($request['body']['storeId'] ?? '');
     $packageName = (string) ($request['body']['packageName'] ?? '');
@@ -923,7 +944,7 @@ function vpnhoodiap_redact(mixed $value): mixed
     if (!is_array($value)) {
         return $value;
     }
-    static $secretKeys = ['idtoken', 'proof', 'accesstoken', 'accesscode', 'token', 'password', 'code', 'challengetoken', 'newbackupcode', 'requestjson', 'responsejson', 'assertionresponsejson', 'email'];
+    static $secretKeys = ['idtoken', 'proof', 'accesstoken', 'accesscode', 'token', 'password', 'code', 'challengetoken', 'newbackupcode', 'requestjson', 'responsejson', 'assertionresponsejson', 'email', 'serviceticket'];
     $redacted = [];
     foreach ($value as $key => $item) {
         $redacted[$key] = is_string($key) && in_array(strtolower($key), $secretKeys, true)

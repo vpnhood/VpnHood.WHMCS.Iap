@@ -557,6 +557,42 @@ try {
         ? ok('refused take-over left the ledger row untouched')
         : bad('refused take-over still moved the row');
 
+    // ---- 9b. a store whose attribution names whichever account the app chose (the Microsoft Store's key, made
+    // for the session): the ledger's holder decides, under the purchase's lock
+    $sharerUid = IapRepository::uuidV4();
+    $sharerUserId = (int) Capsule::table('mod_vpnhood_iap_users')->insertGetId([
+        'provider' => 'google', 'provider_subject' => "$marker-sharer",
+        'email' => "sharer-$marker@vpnhood.itest", 'email_verified_claim' => 1,
+        'client_id' => null, 'external_uid' => $sharerUid,
+        'created_at' => $now, 'updated_at' => $now,
+    ]);
+    $sharerRecord = $restoreRecord->with(obfuscatedUid: $sharerUid);
+    Capsule::table('mod_vpnhood_iap_purchases')
+        ->where('purchase_key', $renewal->purchaseKey)->update(['user_id' => $restoredUserId]);
+    try {
+        $service->redeem($app, $sharerRecord, $repo->getUser($sharerUserId), $restoreAdapter);
+        bad('a purchase a live account holds went to another account its attribution named');
+    } catch (ApiException $e) {
+        ($e->getHttpStatus() === 403 && $e->getErrorCode() === 'purchase_account_mismatch')
+            ? ok('a live holder keeps its purchase from an attribution naming another account (403)')
+            : bad('holder guard refused with ' . $e->getHttpStatus() . ' ' . $e->getErrorCode());
+    }
+    ((int) one($db, 'SELECT user_id FROM mod_vpnhood_iap_purchases WHERE purchase_key=?',
+        [$renewal->purchaseKey])['user_id'] === $restoredUserId)
+        ? ok('the live holder\'s ledger row untouched')
+        : bad('the holder guard moved the row');
+
+    Capsule::table('mod_vpnhood_iap_purchases')
+        ->where('purchase_key', $renewal->purchaseKey)->update(['user_id' => $erasedUserId]);
+    $shared = $service->redeem($app, $sharerRecord, $repo->getUser($sharerUserId), $restoreAdapter);
+    ($shared['state'] === 'provisioned' && $shared['accessCode'] === $restored['accessCode'])
+        ? ok('an erased holder\'s purchase goes over to the account the attribution names: the same code')
+        : bad('erased holder\'s purchase not handed over: ' . json_encode($shared));
+    ((int) one($db, 'SELECT user_id FROM mod_vpnhood_iap_purchases WHERE purchase_key=?',
+        [$renewal->purchaseKey])['user_id'] === $sharerUserId)
+        ? ok('ledger row handed to that account under the lock')
+        : bad('ledger row not handed over');
+
     // ---- 10. TEMPORARY legacy-store migration: a purchase sold before this
     // backend existed (unknown to the ledger, uid matching no module account)
     // is ADOPTED by the signed-in account and provisions a fresh code. Remove

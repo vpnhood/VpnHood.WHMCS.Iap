@@ -11,15 +11,20 @@ these steps for you.
 
 ## How the Microsoft Store differs
 
-- **No receipt.** After a purchase the app asks the addon for a *service ticket*
-  (`POST /v1/billing/service-tickets`) and makes a **purchase Store ID key** with it and the signed-in account's id.
-  That key is the proof: the addon reads the buyer's subscriptions from Microsoft with it, and the key names the
-  account it was made for, so a purchase can only be redeemed into that account.
-- **No notifications.** Microsoft sends none for subscriptions. The addon keeps each subscription's key, renews it
-  before its 30 days run out, and its daily cron reads every live subscription again: renewals, lapses and
-  cancellations arrive within a day.
-- **No refund amounts.** A subscription Microsoft cancels before its paid time ends (a refund among the reasons)
-  ends the service; the addon records no money back, as Microsoft does not say whether any went back.
+- **No receipt.** Before a purchase the app asks the addon for a *service ticket*
+  (`POST /v1/billing/service-tickets`); after it, the app makes a **purchase Store ID key** with that ticket and the
+  signed-in account's id, and sends the key with the add-on's Store ID. That key is the proof: the addon reads the
+  buyer's subscriptions from Microsoft with it, and the key names the account it was made for. The first account
+  a subscription is redeemed into holds it: a key made later for another account, from a Microsoft account two
+  people share, is refused, as another store's purchase bound to one account is.
+- **No notifications.** Microsoft sends none for subscriptions. The addon keeps the holder's key and renews it in
+  the second half of its 30 days, as Microsoft renews a key only while it lasts; its daily cron reads the open
+  subscriptions again, the least recently read first, so renewals, lapses and cancellations arrive at the next
+  read. A key Microsoft will not renew is replaced when the holder next restores in the app; until then the
+  admin alert digest counts it (the **Log** tab's `microsoft.key` entries).
+- **No refund amounts.** A subscription Microsoft cancels before its paid time ends (with or without a refund, in
+  Microsoft's words) ends the service; the addon records no money back, as Microsoft does not say whether any went
+  back.
 
 ## Prerequisites
 

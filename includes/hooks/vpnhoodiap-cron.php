@@ -328,7 +328,12 @@ add_hook('DailyCronJob', 1, function () {
             // Google's voided feed is the only record naming the order a revocation refunded
             $voidedFailures = (int) Capsule::table('mod_vpnhood_iap_log')
                 ->where('action', 'cron.voided')->where('created_at', '>=', $since)->count();
-            if ($parked > 0 || $failedEvents > 0 || $refusedPaying > 0 || $refundsToCheck > 0 || $voidedFailures > 0 || !$ledger) {
+            // the Microsoft Store answers only for a kept key: one not renewed, dead or not kept stops the
+            // nightly check of its subscription until the holder restores
+            $keyFailures = (int) Capsule::table('mod_vpnhood_iap_log')
+                ->where('action', 'microsoft.key')->where('created_at', '>=', $since)->count();
+            if ($parked > 0 || $failedEvents > 0 || $refusedPaying > 0 || $refundsToCheck > 0 || $voidedFailures > 0
+                || $keyFailures > 0 || !$ledger) {
                 localAPI('SendAdminEmail', [
                     'customsubject' => "vpnhoodiap digest: $parked failed purchases, $failedEvents failed events, "
                         . "$refusedPaying paying accounts refused, $refundsToCheck store refunds to check",
@@ -337,6 +342,7 @@ add_hook('DailyCronJob', 1, function () {
                         . "Accounts with a live store subscription whose code was refused in the last 24h: $refusedPaying\n"
                         . "Store refunds waiting for an admin (Purchases tab): $refundsToCheck\n"
                         . "Failures of the Google voided-purchases check in the last 24h: $voidedFailures\n"
+                        . "Microsoft Store keys not renewed, expired or not kept in the last 24h (the Log tab, microsoft.key): $keyFailures\n"
                         . ($ledger ? '' : "This install has no refund ledger: store refunds wait unbooked (see the activity log).\n")
                         . "\n"
                         . 'Review them in Addons → VpnHood! In-App Purchase; refusals are in the activity log ("REFUSED the code").',

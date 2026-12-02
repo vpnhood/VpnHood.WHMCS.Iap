@@ -87,13 +87,15 @@ class MicrosoftStoreApiClient
             'client_secret' => $this->credentials['clientSecret'],
             'resource'      => $audience,
         ]);
-        $response = ($this->http)('POST', $url, ['Content-Type' => 'application/x-www-form-urlencoded'], $body);
+        $response = $this->send($url, ['Content-Type' => 'application/x-www-form-urlencoded'], $body);
         $token = (string) ($response['json']['access_token'] ?? '');
         if ($response['status'] !== 200 || $token === '') {
             // the error's code and first line only: the body may echo the request
             $reason = (string) ($response['json']['error'] ?? '') . ' '
                 . strtok((string) ($response['json']['error_description'] ?? ''), "\r\n");
-            throw new \RuntimeException("Entra ID refused the Store's token (HTTP {$response['status']}): " . trim($reason));
+            // our own credentials, never the customer's proof: a purchase checked with them waits, as for an outage
+            throw new \RuntimeException("Entra ID refused the Store's token (HTTP {$response['status']}): " . trim($reason),
+                IapRepository::RETRY_LATER);
         }
 
         $cached = ['token' => $token, 'expiresAt' => time() + (int) ($response['json']['expires_in'] ?? 3600)];
@@ -128,7 +130,10 @@ class MicrosoftStoreApiClient
         return $items;
     }
 
-    /** A purchase key renewed for 30 more days; works on an expired key too, unless Microsoft revoked it. */
+    /**
+     * A purchase key renewed for 30 more days. Microsoft promises a renewal only while the key lasts and may revoke
+     * one before its end; a key it refuses is replaced only by one the app makes.
+     */
     public function renewPurchaseKey(string $purchaseKey): string
     {
         $json = $this->call('/v6.0/b2b/keys/renew', [
@@ -168,12 +173,32 @@ class MicrosoftStoreApiClient
             $headers['Authorization'] = 'Bearer ' . $this->accessToken(self::AUDIENCE_SERVICE)['token'];
         }
         $body = json_encode($payload, JSON_UNESCAPED_SLASHES);
-        $response = ($this->http)('POST', self::PURCHASE_BASE . $path, $headers, $body);
+        $response = $this->send(self::PURCHASE_BASE . $path, $headers, $body);
         if ($response['status'] < 200 || $response['status'] >= 300) {
             $reason = (string) ($response['json']['code'] ?? $response['json']['error']['code'] ?? '')
                 . ' ' . (string) ($response['json']['message'] ?? $response['json']['error']['message'] ?? '');
-            throw new \RuntimeException("Microsoft Store API error (HTTP {$response['status']}): " . trim($reason));
+            throw new \RuntimeException("Microsoft Store API error (HTTP {$response['status']}): " . trim($reason),
+                self::failureCode($response['status']));
         }
         return $response['json'] ?? [];
+    }
+
+    /** A POST; no answer at all is a failure worth retrying, as an outage is. */
+    private function send(string $url, array $headers, string $body): array
+    {
+        try {
+            return ($this->http)('POST', $url, $headers, $body);
+        } catch (\RuntimeException $e) {
+            throw new \RuntimeException($e->getMessage(), IapRepository::RETRY_LATER, $e);
+        }
+    }
+
+    /**
+     * Microsoft's outage or throttling is IapRepository::RETRY_LATER, so a paid purchase whose proof could not be
+     * checked yet is never called invalid; any other refusal of a call is final.
+     */
+    private static function failureCode(int $status): int
+    {
+        return $status === 429 || $status >= 500 ? IapRepository::RETRY_LATER : 0;
     }
 }
