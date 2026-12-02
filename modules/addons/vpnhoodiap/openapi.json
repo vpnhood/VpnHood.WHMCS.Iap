@@ -526,6 +526,17 @@
                       "purchaseId": "9c7a73ec46aaf1fb7e3792c23633f3f2…"
                     }
                   }
+                },
+                "microsoftStore": {
+                  "summary": "Microsoft Store (a purchase Store ID key)",
+                  "value": {
+                    "storeId": "microsoft",
+                    "packageName": "com.vpnhood.connect.windows",
+                    "proof": {
+                      "storeIdKey": "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9…",
+                      "productId": "9NBLGGH4R31K"
+                    }
+                  }
                 }
               }
             }
@@ -599,16 +610,6 @@
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
-          "501": {
-            "description": "The store is known but not implemented on this portal yet (`store_not_supported`).",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
           "502": {
             "description": "Provisioning failed downstream (`provisioning_failed`). Nothing is left half-created and the purchase is not acknowledged, so it is safe to retry.",
             "content": {
@@ -621,6 +622,71 @@
           },
           "503": {
             "description": "Another request is redeeming this same purchase (`purchase_in_progress`). Retry shortly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/billing/service-tickets": {
+      "post": {
+        "tags": [
+          "billing"
+        ],
+        "operationId": "createServiceTicket",
+        "summary": "A service ticket for a Microsoft Store purchase",
+        "description": "What a Microsoft Store app needs before it redeems a purchase. Microsoft hands the app no receipt, so after the purchase the app makes a purchase Store ID key with this ticket and the session's `userId` (`StoreContext.GetCustomerPurchaseIdAsync`), and sends that key as the proof of `POST /v1/billing/purchases`. The portal keeps the key and renews it, as Microsoft answers about a subscription only for its holder's key.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceTicketRequest"
+              },
+              "example": {
+                "storeId": "microsoft",
+                "packageName": "com.vpnhood.connect.windows"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The ticket.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceTicket"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (`bad_request`), or a store that takes no ticket (`store_not_supported`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/UnknownApp"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "description": "Microsoft would not issue the ticket (`upstream_error`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1187,7 +1253,7 @@
           },
           "packageName": {
             "type": "string",
-            "description": "The app's package name (Android) or bundle id (iOS)."
+            "description": "The app's package name (Android), bundle id (iOS) or app id (Windows)."
           },
           "proof": {
             "description": "What the store handed the app at purchase. It is a pointer, not evidence: the portal always re-fetches the purchase from the store API before acting on it.",
@@ -1200,6 +1266,9 @@
               },
               {
                 "$ref": "#/components/schemas/GalaxyStoreProof"
+              },
+              {
+                "$ref": "#/components/schemas/MicrosoftStoreProof"
               }
             ]
           }
@@ -1583,6 +1652,62 @@
             "type": "string",
             "format": "uri",
             "description": "Checkout URL with plan and currency preselected, and the app's language when the website has it; open it in the system browser."
+          }
+        }
+      },
+      "MicrosoftStoreProof": {
+        "type": "object",
+        "title": "Microsoft Store proof",
+        "required": [
+          "storeIdKey",
+          "productId"
+        ],
+        "properties": {
+          "storeIdKey": {
+            "type": "string",
+            "description": "A purchase Store ID key the app made after the purchase with a service ticket (`POST /v1/billing/service-tickets`) and the session's `userId` as the publisher user id (`StoreContext.GetCustomerPurchaseIdAsync`). Microsoft gives the app no receipt: this key is the proof. Its user id must equal the session's `userId`."
+          },
+          "productId": {
+            "type": "string",
+            "description": "The subscription add-on's Store ID (`StoreProduct.StoreId`), the one the app bought."
+          }
+        }
+      },
+      "ServiceTicketRequest": {
+        "type": "object",
+        "required": [
+          "storeId",
+          "packageName"
+        ],
+        "properties": {
+          "storeId": {
+            "type": "string",
+            "enum": [
+              "microsoft"
+            ],
+            "description": "The store the ticket is for: only the Microsoft Store takes one."
+          },
+          "packageName": {
+            "type": "string",
+            "description": "The app's id, as on its purchases."
+          }
+        }
+      },
+      "ServiceTicket": {
+        "type": "object",
+        "required": [
+          "serviceTicket",
+          "expiresAt"
+        ],
+        "properties": {
+          "serviceTicket": {
+            "type": "string",
+            "description": "An Entra ID token for the Microsoft Store's key-making audience: hand it to `StoreContext.GetCustomerPurchaseIdAsync` with the session's `userId`. It reads nothing by itself."
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the ticket ends, an hour after it was made."
           }
         }
       }

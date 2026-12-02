@@ -49,6 +49,7 @@ website stands, and one the website does not have is ignored.
 | `GET` | `/v1/billing/products?store=&packageName=` | — | The store product ids this app may sell in that store |
 | `GET` | `/v1/billing/plans?store=&packageName=` | optional | Priced plans + checkout URLs — **web-distributed apps only** |
 | `POST` | `/v1/billing/purchases` | ✔ | Redeem a store purchase; `GET /v1/account` then carries what it delivered |
+| `POST` | `/v1/billing/service-tickets` | ✔ | A ticket a Microsoft Store app makes its purchase's Store ID key with |
 
 A path that exists but is called with the wrong method answers **405** with an `Allow`
 header, never 404 — so an integrator can tell a wrong URL from a wrong verb.
@@ -172,7 +173,9 @@ two. Three rules govern this form:
 ```text
 1. POST /auth/sessions       → { accessToken, userId, … }
 2. buy in the store, passing userId as
-   obfuscatedAccountId (Google) / appAccountToken (Apple)
+   obfuscatedAccountId (Google, Galaxy) / appAccountToken (Apple);
+   Microsoft: POST /billing/service-tickets, then make a purchase Store ID key
+   with the ticket and userId (StoreContext.GetCustomerPurchaseIdAsync)
 3. POST /billing/purchases   → "provisioned"
 4. GET /account              → { …, accessCodeInfo: { accessCode, … }, subscription: { … } }
 5. redeem accessCodeInfo.accessCode in the client — premium is on
@@ -182,8 +185,8 @@ One synchronous call, no polling — and the purchase response carries the state
 ALONE. The delivered code and the subscription live on `GET /v1/account`, the one
 snapshot the app renders from; repeating them here would be a second source of
 truth for the same facts. Everything after that — renewals, cancellations,
-refunds — arrives as a store webhook, so the snapshot is always the current
-truth; the app does not have to track subscription state itself.
+refunds — arrives as a store webhook, or, for the Microsoft Store, which sends none,
+the portal's daily check, so the snapshot is always the current truth; the app does not have to track subscription state itself.
 
 **Which subscription, when the account holds more than one.** One person can be
 subscribed in two stores at once, and only the store that sold a subscription can
@@ -209,10 +212,13 @@ Three properties worth knowing before integrating:
 - **The proof is a pointer, not evidence.** Whatever the store handed the app is only
   used to look the purchase up: the portal re-fetches it from the store's own API and
   acts on *that*. A forged body buys nothing. Each store has its own proof: Google Play's
-  `purchaseToken`, the App Store's signed transaction (`jws`), Galaxy Store's `purchaseId`.
+  `purchaseToken`, the App Store's signed transaction (`jws`), Galaxy Store's `purchaseId`,
+  the Microsoft Store's purchase Store ID key (`storeIdKey`) and the add-on's Store ID
+  (`productId`): Microsoft gives the app no receipt, and the key is what it reads the
+  buyer's subscriptions with. The portal keeps the key and renews it before its 30 days.
 - **The buyer must be the signed-in user.** The purchase's store attribution
-  (`obfuscatedAccountId` on Google Play and Galaxy Store, `appAccountToken` on Apple) must
-  equal the session's `userId`, or the
+  (`obfuscatedAccountId` on Google Play and Galaxy Store, `appAccountToken` on Apple, the
+  Store ID key's user id on the Microsoft Store) must equal the session's `userId`, or the
   call fails with `purchase_account_mismatch`. A stolen purchase token cannot be
   redeemed into another account. A Google Play resubscription made in the store's
   subscription center after a lapse carries no attribution of its own: it belongs to the
@@ -345,7 +351,8 @@ Unrecognised codes should be treated as a generic failure of their status class 
 ones may be added.
 
 **Rate limits** (sliding window, per IP address): `POST /v1/auth/sessions` 20 per 5 min,
-`POST /v1/billing/purchases` 30 per 5 min, `GET /v1/system/status` 30 per min,
+`POST /v1/billing/purchases` and `POST /v1/billing/service-tickets` 30 per 5 min each,
+`GET /v1/system/status` 30 per min,
 `DELETE /v1/account` 5 per 5 min, and the restore credential's assertion-options 120 per
 5 min. These count per IP address and per account as well: `PUT /v1/account/access-code`
 10 per 5 min, `POST /v1/account/access-code/rejected` 30 per 5 min, and the

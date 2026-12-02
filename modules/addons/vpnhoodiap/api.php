@@ -68,6 +68,8 @@ use WHMCS\Module\Addon\VpnHoodIap\Provisioning\DeliveryReader;
 use WHMCS\Module\Addon\VpnHoodIap\Provisioning\EntitlementService;
 use WHMCS\Module\Addon\VpnHoodIap\Provisioning\LegacyStoreHandover;
 use WHMCS\Module\Addon\VpnHoodIap\Provisioning\PlanService;
+use WHMCS\Module\Addon\VpnHoodIap\Stores\MicrosoftStore\MicrosoftStoreAdapter;
+use WHMCS\Module\Addon\VpnHoodIap\Stores\MicrosoftStore\MicrosoftStoreApiClient;
 use WHMCS\Module\Addon\VpnHoodIap\Stores\StoreAdapterRegistry;
 
 // Bootstrap WHMCS (gives us Capsule, localAPI, models, etc.).
@@ -96,6 +98,9 @@ require_once __DIR__ . '/lib/Stores/AppStore/AppStoreApiClient.php';
 require_once __DIR__ . '/lib/Stores/AppStore/AppStoreAdapter.php';
 require_once __DIR__ . '/lib/Stores/GalaxyStore/GalaxyStoreApiClient.php';
 require_once __DIR__ . '/lib/Stores/GalaxyStore/GalaxyStoreAdapter.php';
+require_once __DIR__ . '/lib/Stores/MicrosoftStore/MicrosoftStoreApiClient.php';
+require_once __DIR__ . '/lib/Stores/MicrosoftStore/MicrosoftStoreKeys.php';
+require_once __DIR__ . '/lib/Stores/MicrosoftStore/MicrosoftStoreAdapter.php';
 require_once __DIR__ . '/lib/Provisioning/AccountDeletionService.php';
 require_once __DIR__ . '/lib/Provisioning/AccountKeyService.php';
 require_once __DIR__ . '/lib/Provisioning/AccountService.php';
@@ -130,6 +135,7 @@ const VPNHOODIAP_ROUTES = [
     '/v1/billing/products'      => ['GET' => 'vpnhoodiap_listProducts'],
     '/v1/billing/plans'         => ['GET' => 'vpnhoodiap_listPlans'],
     '/v1/billing/purchases'     => ['POST' => 'vpnhoodiap_createPurchase'],
+    '/v1/billing/service-tickets' => ['POST' => 'vpnhoodiap_createServiceTicket'],
 ];
 
 $remoteIp = $_SERVER['REMOTE_ADDR'] ?? '';
@@ -735,6 +741,41 @@ function vpnhoodiap_createPurchase(IapRepository $repo, array $request): array
 
     $entitlement = (new EntitlementService($repo))->redeem($app, $record, $user, $adapter, vpnhoodiap_clientLanguage());
     return [201, $entitlement['state']];
+}
+
+/**
+ * POST /v1/billing/service-tickets — what a Microsoft Store app needs before it buys: Microsoft hands the app no
+ * receipt, so the app makes a purchase Store ID key with this ticket and the session's userId
+ * (StoreContext.GetCustomerPurchaseIdAsync) and sends that key as the purchase's proof. An Entra ID token for the
+ * Store's key-making audience alone, good for an hour: it reads nothing by itself.
+ *
+ *   { storeId: "microsoft", packageName } → 201 { serviceTicket, expiresAt }
+ */
+function vpnhoodiap_createServiceTicket(IapRepository $repo, array $request): array
+{
+    $user = (new SessionService())->resolve(vpnhoodiap_bearerToken());
+    vpnhoodiap_rateLimit($repo, $request, 30, 300);
+
+    $storeId = (string) ($request['body']['storeId'] ?? '');
+    $packageName = (string) ($request['body']['packageName'] ?? '');
+    if ($storeId === '' || $packageName === '') {
+        throw new ApiException('storeId and packageName are required.', 400, 'bad_request');
+    }
+    if ($storeId !== MicrosoftStoreAdapter::STORE) {
+        throw new ApiException("The store '$storeId' takes no service ticket.", 400, 'store_not_supported');
+    }
+    $app = $repo->findAppByPackageName($storeId, $packageName);
+    if ($app === null) {
+        throw new ApiException('Unknown application.', 403, 'unknown_app');
+    }
+
+    try {
+        $ticket = MicrosoftStoreApiClient::fromApp($app, $repo)->accessToken(MicrosoftStoreApiClient::AUDIENCE_PURCHASE_KEY);
+    } catch (\RuntimeException $e) {
+        $repo->log((int) $user['id'], $request['route'], $request['ip'], 502, $packageName, $e->getMessage());
+        throw new ApiException('The store could not issue a service ticket.', 502, 'upstream_error');
+    }
+    return [201, ['serviceTicket' => $ticket['token'], 'expiresAt' => gmdate('c', $ticket['expiresAt'])]];
 }
 
 /**

@@ -121,6 +121,7 @@ run_endpoints() {
     'the product catalog is public — an unknown app is 403, never 401'
   probe GET "$api/v1/billing/products" - 400 '"code":"bad_request"' 'products without store/packageName is a clean 400'
   probe POST "$api/v1/billing/purchases" '{}' 401 '"code":"unauthorized"' 'purchases need a session'
+  probe POST "$api/v1/billing/service-tickets" '{}' 401 '"code":"unauthorized"' 'service tickets need a session'
   probe POST "$api/v1/auth/sessions" '{}' 400 '"code":"bad_request"' 'sign-in without an id token is a clean 400'
   probe POST "$api/v1/auth/sessions" 'not json' 400 '"code":"bad_request"' 'non-JSON body is a clean 400'
   probe POST "$api/v1/auth/sessions" '{"provider":"nope","idToken":"x","packageName":"y"}' \

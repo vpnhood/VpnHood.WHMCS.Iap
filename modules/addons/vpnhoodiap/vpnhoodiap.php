@@ -247,6 +247,21 @@ function vpnhoodiap_activate(): array
             });
         }
 
+        // the key each Microsoft Store subscription was proven with (MicrosoftStoreKeys): Microsoft
+        // answers only for a person's key, so the cron asks with it, renewed before its 30 days.
+        if (!$schema->hasTable('mod_vpnhood_iap_store_keys')) {
+            $schema->create('mod_vpnhood_iap_store_keys', function ($table) {
+                $table->increments('id');
+                $table->integer('app_id')->unsigned()->index();
+                $table->string('store', 16);
+                $table->string('purchase_key');
+                $table->text('store_key'); // encrypted, as the store credentials
+                $table->integer('expires_at')->unsigned(); // the key's end, unix time
+                $table->timestamp('updated_at')->nullable();
+                $table->unique(['store', 'purchase_key'], 'iap_store_keys_store_key');
+            });
+        }
+
         // webhook inbox: unique (store, message_id) is the dedup that keeps duplicate
         // Pub/Sub deliveries idempotent.
         if (!$schema->hasTable('mod_vpnhood_iap_events')) {
@@ -1066,7 +1081,7 @@ function vpnhoodiap_renderApps(IapRepository $repo, string $modulelink, int $edi
     echo '<div class="form-group"><label>Package / Bundle Name</label>'
         . '<input type="text" name="package_name" class="form-control" required value="'
         . ($isEdit ? htmlspecialchars($app['package_name']) : '') . '">'
-        . '<p class="help-block">Android package name, Apple bundle id, or Microsoft Store id. Webhook and sign-in requests are matched to this app by it. '
+        . '<p class="help-block">Android package name, Apple bundle id, or the Windows app id (com.example.vpn.windows). Webhook and sign-in requests are matched to this app by it. '
         . 'Pick store <code>web</code> for a direct-download build (own website, sideloaded APK): it registers the package so it can sign in, and needs no credentials — nothing can be purchased through it.</p></div>';
     echo '<div class="form-group"><label>OAuth Client IDs (comma separated)</label>'
         . '<input type="text" name="oauth_client_ids" class="form-control" value="'
@@ -1078,7 +1093,7 @@ function vpnhoodiap_renderApps(IapRepository $repo, string $modulelink, int $edi
         . '<p class="help-block">The service account email Google Pub/Sub authenticates its push (OIDC) with.</p></div>';
     echo '<div class="form-group"><label>Store Credentials (JSON)</label>'
         . '<textarea name="credentials" class="form-control" rows="4" placeholder="'
-        . ($isEdit ? 'Stored. Paste a new value to replace; leave empty to keep.' : 'Google: service-account JSON. Apple: issuer id / key id / p8. Galaxy Store: serviceAccountId / privateKey / iapPublicKey. Microsoft: AAD tenant / client / secret.')
+        . ($isEdit ? 'Stored. Paste a new value to replace; leave empty to keep.' : 'Google: service-account JSON. Apple: issuer id / key id / p8. Galaxy Store: serviceAccountId / privateKey / iapPublicKey. Microsoft: tenantId / clientId / clientSecret, the Entra app Partner Center lists under Product collections and purchases.')
         . '"></textarea>'
         . '<p class="help-block">Stored encrypted. Never displayed back.</p></div>';
     echo '<div class="form-group"><label>Status</label><select name="status" class="form-control">'

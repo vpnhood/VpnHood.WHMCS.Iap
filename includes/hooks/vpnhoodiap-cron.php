@@ -54,6 +54,9 @@ add_hook('DailyCronJob', 1, function () {
     require_once $moduleDir . '/lib/Stores/AppStore/AppStoreAdapter.php';
     require_once $moduleDir . '/lib/Stores/GalaxyStore/GalaxyStoreApiClient.php';
     require_once $moduleDir . '/lib/Stores/GalaxyStore/GalaxyStoreAdapter.php';
+    require_once $moduleDir . '/lib/Stores/MicrosoftStore/MicrosoftStoreApiClient.php';
+    require_once $moduleDir . '/lib/Stores/MicrosoftStore/MicrosoftStoreKeys.php';
+    require_once $moduleDir . '/lib/Stores/MicrosoftStore/MicrosoftStoreAdapter.php';
     require_once $moduleDir . '/lib/Provisioning/AccountService.php';
     require_once $moduleDir . '/lib/Provisioning/ClientProvisioner.php';
     require_once $moduleDir . '/lib/Provisioning/OrderProvisioner.php';
