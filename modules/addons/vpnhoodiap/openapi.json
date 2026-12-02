@@ -4,7 +4,7 @@
     "title": "VpnHood Portal API",
     "version": "1.6",
     "summary": "The API a VpnHood app uses to sign in, redeem an app-store purchase, and receive its access code.",
-    "description": "The Portal API is the contract between a VpnHood client app and whatever backend runs the customer's account. It is deliberately backend-neutral: it speaks of sessions, accounts, products, purchases, subscriptions and access codes, and never of the billing system behind them. Today it is implemented by the `vpnhoodiap` WHMCS addon; a different backend can implement the same document without any client change.\n\n**Flow.** The app signs in with an identity token from Google or Apple (`POST /v1/auth/sessions`) and receives an opaque session token. It buys in the app store, then posts the store's proof (`POST /v1/billing/purchases`); the portal re-validates that proof directly with the store and provisions the subscription — one synchronous call, no polling loop. The app then refreshes `GET /v1/account`, the one snapshot that carries the delivered access code and the subscription. Store webhooks drive renewals, cancellations and refunds afterwards, so that snapshot is always the current truth.\n\n**Trust.** Proofs and identity tokens are pointers, never evidence: every one is re-verified against the issuing store or identity provider on arrival. A purchase must carry the signed-in user's own attribution id (`obfuscatedAccountId` on Google, `appAccountToken` on Apple), so a stolen store token cannot be redeemed into another account.\n\n**Language.** Any call may name the app's language in `Accept-Language`. The website account the portal creates for the person, or finds without a language, takes it, so the website's mail follows the app, and a web plan's `purchaseUrl` names it, so the checkout opens in it; a language chosen on the website stands, and one the website does not have is ignored.",
+    "description": "The Portal API is the contract between a VpnHood client app and whatever backend runs the customer's account. It is deliberately backend-neutral: it speaks of sessions, accounts, products, purchases, subscriptions and access codes, and never of the billing system behind them. Today it is implemented by the `vpnhoodiap` WHMCS addon; a different backend can implement the same document without any client change.\n\n**Flow.** The app signs in with an identity token from Google or Apple (`POST /v1/auth/sessions`) and receives an opaque session token. It buys in the app store, then posts the store's proof (`POST /v1/billing/purchases`); the portal re-validates that proof directly with the store and provisions the subscription — one synchronous call, no polling loop. The app then refreshes `GET /v1/account`, the one snapshot that carries the delivered access code and the subscription. Store webhooks drive renewals, cancellations and refunds afterwards, so that snapshot is always the current truth.\n\n**Trust.** Proofs and identity tokens are pointers, never evidence: every one is re-verified against the issuing store or identity provider on arrival. A purchase must carry the signed-in user's own attribution id (`obfuscatedAccountId` on Google and Galaxy Store, `appAccountToken` on Apple), so a stolen store token cannot be redeemed into another account.\n\n**Language.** Any call may name the app's language in `Accept-Language`. The website account the portal creates for the person, or finds without a language, takes it, so the website's mail follows the app, and a web plan's `purchaseUrl` names it, so the checkout opens in it; a language chosen on the website stands, and one the website does not have is ignored.",
     "license": {
       "name": "LGPL-2.1-only",
       "identifier": "LGPL-2.1-only"
@@ -516,6 +516,16 @@
                       "jws": "eyJhbGciOiJFUzI1NiIsIng1YyI6…"
                     }
                   }
+                },
+                "galaxyStore": {
+                  "summary": "Galaxy Store (Samsung IAP)",
+                  "value": {
+                    "storeId": "galaxystore",
+                    "packageName": "com.vpnhood.connect.android.samsung",
+                    "proof": {
+                      "purchaseId": "9c7a73ec46aaf1fb7e3792c23633f3f2…"
+                    }
+                  }
                 }
               }
             }
@@ -1012,6 +1022,7 @@
         "enum": [
           "googleplay",
           "appstore",
+          "galaxystore",
           "microsoft"
         ],
         "example": "googleplay"
@@ -1186,6 +1197,9 @@
               },
               {
                 "$ref": "#/components/schemas/AppStoreProof"
+              },
+              {
+                "$ref": "#/components/schemas/GalaxyStoreProof"
               }
             ]
           }
@@ -1234,6 +1248,19 @@
             ]
           }
         ]
+      },
+      "GalaxyStoreProof": {
+        "type": "object",
+        "title": "Galaxy Store proof",
+        "required": [
+          "purchaseId"
+        ],
+        "properties": {
+          "purchaseId": {
+            "type": "string",
+            "description": "The `purchaseId` Samsung IAP gave the app with the purchase (`PurchaseVo`), or the one its owned list names. A renewal's purchase ID is taken too: the portal maps it to the subscription's first purchase."
+          }
+        }
       },
       "Problem": {
         "type": "object",

@@ -208,9 +208,11 @@ Three properties worth knowing before integrating:
 
 - **The proof is a pointer, not evidence.** Whatever the store handed the app is only
   used to look the purchase up: the portal re-fetches it from the store's own API and
-  acts on *that*. A forged body buys nothing.
+  acts on *that*. A forged body buys nothing. Each store has its own proof: Google Play's
+  `purchaseToken`, the App Store's signed transaction (`jws`), Galaxy Store's `purchaseId`.
 - **The buyer must be the signed-in user.** The purchase's store attribution
-  (`obfuscatedAccountId` / `appAccountToken`) must equal the session's `userId`, or the
+  (`obfuscatedAccountId` on Google Play and Galaxy Store, `appAccountToken` on Apple) must
+  equal the session's `userId`, or the
   call fails with `purchase_account_mismatch`. A stolen purchase token cannot be
   redeemed into another account. A Google Play resubscription made in the store's
   subscription center after a lapse carries no attribution of its own: it belongs to the

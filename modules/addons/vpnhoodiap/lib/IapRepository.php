@@ -24,7 +24,7 @@ class IapRepository
      * no adapter, so it can never validate a purchase or receive a webhook — registration, and
      * nothing else. It is an install-side label only: `web` is never a storeId on the wire.
      */
-    public const STORES = ['googleplay', 'appstore', 'microsoft', 'web'];
+    public const STORES = ['googleplay', 'appstore', 'galaxystore', 'microsoft', 'web'];
     public const MODULE = 'vpnhoodiap';
 
     /** @throws \RuntimeException when the store id is unknown */

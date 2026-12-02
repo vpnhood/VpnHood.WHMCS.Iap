@@ -4,6 +4,7 @@ namespace WHMCS\Module\Addon\VpnHoodIap\Stores;
 
 use WHMCS\Module\Addon\VpnHoodIap\ApiException;
 use WHMCS\Module\Addon\VpnHoodIap\Stores\AppStore\AppStoreAdapter;
+use WHMCS\Module\Addon\VpnHoodIap\Stores\GalaxyStore\GalaxyStoreAdapter;
 use WHMCS\Module\Addon\VpnHoodIap\Stores\GooglePlay\GooglePlayAdapter;
 
 if (!defined('WHMCS') && !defined('VPNHOODIAP_TEST')) {
@@ -32,6 +33,7 @@ final class StoreAdapterRegistry
         return match ($store) {
             'googleplay' => new GooglePlayAdapter(),
             'appstore'   => new AppStoreAdapter(),
+            'galaxystore' => new GalaxyStoreAdapter(),
             'microsoft'  => throw new ApiException("Store '$store' is not supported yet.", 501, 'store_not_supported'),
             // registration-only: a direct-download build has no store to validate against, so a
             // purchase or webhook claiming this "store" is a category error, not a missing feature

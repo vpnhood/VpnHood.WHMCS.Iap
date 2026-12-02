@@ -529,6 +529,7 @@ class OrderProvisioner
         return match ($store) {
             'googleplay' => 'Google Play',
             'appstore'   => 'the Apple App Store',
+            'galaxystore' => 'Galaxy Store',
             'microsoft'  => 'the Microsoft Store',
             default      => 'the app store',
         };

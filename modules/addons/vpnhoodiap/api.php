@@ -94,6 +94,8 @@ require_once __DIR__ . '/lib/Stores/GooglePlay/GooglePlayAdapter.php';
 require_once __DIR__ . '/lib/Stores/AppStore/AppleJws.php';
 require_once __DIR__ . '/lib/Stores/AppStore/AppStoreApiClient.php';
 require_once __DIR__ . '/lib/Stores/AppStore/AppStoreAdapter.php';
+require_once __DIR__ . '/lib/Stores/GalaxyStore/GalaxyStoreApiClient.php';
+require_once __DIR__ . '/lib/Stores/GalaxyStore/GalaxyStoreAdapter.php';
 require_once __DIR__ . '/lib/Provisioning/AccountDeletionService.php';
 require_once __DIR__ . '/lib/Provisioning/AccountKeyService.php';
 require_once __DIR__ . '/lib/Provisioning/AccountService.php';

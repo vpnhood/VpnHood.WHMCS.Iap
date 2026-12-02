@@ -1078,7 +1078,7 @@ function vpnhoodiap_renderApps(IapRepository $repo, string $modulelink, int $edi
         . '<p class="help-block">The service account email Google Pub/Sub authenticates its push (OIDC) with.</p></div>';
     echo '<div class="form-group"><label>Store Credentials (JSON)</label>'
         . '<textarea name="credentials" class="form-control" rows="4" placeholder="'
-        . ($isEdit ? 'Stored. Paste a new value to replace; leave empty to keep.' : 'Google: service-account JSON. Apple: issuer id / key id / p8. Microsoft: AAD tenant / client / secret.')
+        . ($isEdit ? 'Stored. Paste a new value to replace; leave empty to keep.' : 'Google: service-account JSON. Apple: issuer id / key id / p8. Galaxy Store: serviceAccountId / privateKey / iapPublicKey. Microsoft: AAD tenant / client / secret.')
         . '"></textarea>'
         . '<p class="help-block">Stored encrypted. Never displayed back.</p></div>';
     echo '<div class="form-group"><label>Status</label><select name="status" class="form-control">'

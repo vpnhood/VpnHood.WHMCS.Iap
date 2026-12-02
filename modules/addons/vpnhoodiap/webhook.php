@@ -37,6 +37,8 @@ require_once __DIR__ . '/lib/Jwk.php';
 require_once __DIR__ . '/lib/Stores/AppStore/AppleJws.php';
 require_once __DIR__ . '/lib/Stores/AppStore/AppStoreApiClient.php';
 require_once __DIR__ . '/lib/Stores/AppStore/AppStoreAdapter.php';
+require_once __DIR__ . '/lib/Stores/GalaxyStore/GalaxyStoreApiClient.php';
+require_once __DIR__ . '/lib/Stores/GalaxyStore/GalaxyStoreAdapter.php';
 require_once __DIR__ . '/lib/Provisioning/AccountService.php';
 require_once __DIR__ . '/lib/Provisioning/ClientProvisioner.php';
 require_once __DIR__ . '/lib/Provisioning/OrderProvisioner.php';

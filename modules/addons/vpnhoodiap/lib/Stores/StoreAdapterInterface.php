@@ -19,7 +19,7 @@ if (!defined('WHMCS') && !defined('VPNHOODIAP_TEST')) {
  */
 interface StoreAdapterInterface
 {
-    /** Stable store id: googleplay | appstore | microsoft. */
+    /** Stable store id: googleplay | appstore | galaxystore | microsoft. */
     public function storeId(): string;
 
     /**
