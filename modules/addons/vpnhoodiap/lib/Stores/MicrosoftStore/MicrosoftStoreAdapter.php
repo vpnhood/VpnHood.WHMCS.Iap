@@ -14,8 +14,9 @@ if (!defined('WHMCS') && !defined('VPNHOODIAP_TEST')) {
 /**
  * Microsoft Store subscriptions, read from Microsoft's recurrence API with the buyer's purchase Store ID key.
  *
- * The app's proof is that key and the add-on's Store ID ({storeIdKey, productId}). Microsoft checks the key on the
- * call, and its claims then say whose it is: the userId the app passed when it made the key, which must be the
+ * The app's proof is that key ({storeIdKey}, and the add-on's Store ID as productId where the app has it; without one,
+ * the key holder's newest live subscription). Microsoft checks the key on the call, and its claims then say whose it
+ * is: the userId the app passed when it made the key, which must be the
  * session's account id, and our Entra app's client id. The subscription's id is the purchase key: it stays the same
  * for the subscription's whole life.
  *
@@ -57,8 +58,8 @@ class MicrosoftStoreAdapter implements StoreAdapterInterface
     {
         $key = (string) ($proof['storeIdKey'] ?? '');
         $productId = (string) ($proof['productId'] ?? '');
-        if ($key === '' || $productId === '') {
-            throw new \RuntimeException('The purchase proof needs storeIdKey and productId.');
+        if ($key === '') {
+            throw new \RuntimeException('The purchase proof needs storeIdKey.');
         }
 
         $client = ($this->apiClientFactory)($app);
@@ -67,13 +68,17 @@ class MicrosoftStoreAdapter implements StoreAdapterInterface
             throw new \RuntimeException('The Store ID key was made for another publisher.');
         }
 
-        // the call is what proves the key: Microsoft refuses one it did not sign
-        $item = self::latest(array_filter(
-            $client->querySubscriptions($key),
-            fn (array $item): bool => (string) ($item['productId'] ?? '') === $productId
-        ));
+        // the call is what proves the key: Microsoft refuses one it did not sign. Without a product, the
+        // newest live subscription: the one just bought, or the one a restore is after
+        $items = $client->querySubscriptions($key);
+        if ($productId !== '') {
+            $items = array_filter($items, fn (array $item): bool => (string) ($item['productId'] ?? '') === $productId);
+        }
+        $live = array_filter($items, fn (array $item): bool
+            => in_array((string) ($item['recurrenceState'] ?? ''), ['Active', 'InDunning', 'None'], true));
+        $item = self::latest($live ?: $items);
         if ($item === null) {
-            throw new \RuntimeException('The Store ID key holds no subscription to that product.');
+            throw new \RuntimeException('The Store ID key holds no such subscription.');
         }
 
         ($this->keysFactory)()->save((int) $app['id'], self::STORE, (string) $item['id'], $key, (int) ($claims['exp'] ?? 0));

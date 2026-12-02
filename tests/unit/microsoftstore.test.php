@@ -168,14 +168,35 @@ test('microsoft: a key made for another publisher is refused before Microsoft is
     assertSame(0, count($log), 'no call made');
 });
 
-test('microsoft: a proof without the key or the product, or a key holding no such subscription, is refused', function () use ($msApp) {
+test('microsoft: a proof without the key, or a key holding no such subscription, is refused', function () use ($msApp) {
     $credentials = msCredentials();
     $log = [];
-    $adapter = msAdapter($credentials, msFakeHttp($log, [['match' => 'recurrences/query',
-        'response' => ['status' => 200, 'body' => '', 'json' => ['items' => [msItem(['productId' => '9NYEARLY'])]]]]]), msKeys());
+    $adapter = msAdapter($credentials, msFakeHttp($log, [
+        ['match' => 'recurrences/query', 'response' => ['status' => 200, 'body' => '', 'json' => ['items' => [msItem(['productId' => '9NYEARLY'])]]]],
+        ['match' => 'recurrences/query', 'response' => ['status' => 200, 'body' => '', 'json' => ['items' => []]]],
+    ]), msKeys());
     assertThrows(fn () => $adapter->verifyPurchase($msApp, ['productId' => MS_PRODUCT]), \RuntimeException::class, 'storeIdKey');
     assertThrows(fn () => $adapter->verifyPurchase($msApp, ['storeIdKey' => msKey($credentials['clientId']), 'productId' => MS_PRODUCT]),
-        \RuntimeException::class, 'no subscription');
+        \RuntimeException::class, 'no such subscription');
+    assertThrows(fn () => $adapter->verifyPurchase($msApp, ['storeIdKey' => msKey($credentials['clientId'])]),
+        \RuntimeException::class, 'no such subscription');
+});
+
+test('microsoft: the key alone proves the holder\'s newest live subscription, a lapsed one only when none lives', function () use ($msApp) {
+    $credentials = msCredentials();
+    $log = [];
+    $adapter = msAdapter($credentials, msFakeHttp($log, [
+        ['match' => 'recurrences/query', 'response' => ['status' => 200, 'body' => '', 'json' => ['items' => [
+            msItem(['id' => 'rec-live', 'startTime' => '2027-01-01T00:00:00Z']),
+            msItem(['id' => 'rec-newer-lapsed', 'startTime' => '2027-01-20T00:00:00Z', 'recurrenceState' => 'Failed']),
+        ]]]],
+        ['match' => 'recurrences/query', 'response' => ['status' => 200, 'body' => '', 'json' => ['items' => [
+            msItem(['id' => 'rec-a', 'startTime' => '2026-01-01T00:00:00Z', 'recurrenceState' => 'Inactive']),
+            msItem(['id' => 'rec-b', 'startTime' => '2026-06-01T00:00:00Z', 'recurrenceState' => 'Inactive']),
+        ]]]],
+    ]), msKeys());
+    assertSame('rec-live', $adapter->verifyPurchase($msApp, ['storeIdKey' => msKey($credentials['clientId'])])->purchaseKey);
+    assertSame('rec-b', $adapter->verifyPurchase($msApp, ['storeIdKey' => msKey($credentials['clientId'])])->purchaseKey);
 });
 
 test('microsoft: Microsoft\'s refusal of a key surfaces as the store\'s error', function () use ($msApp) {

@@ -533,8 +533,7 @@
                     "storeId": "microsoft",
                     "packageName": "com.vpnhood.connect.windows",
                     "proof": {
-                      "storeIdKey": "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9…",
-                      "productId": "9NBLGGH4R31K"
+                      "storeIdKey": "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9…"
                     }
                   }
                 }
@@ -1659,8 +1658,7 @@
         "type": "object",
         "title": "Microsoft Store proof",
         "required": [
-          "storeIdKey",
-          "productId"
+          "storeIdKey"
         ],
         "properties": {
           "storeIdKey": {
@@ -1669,7 +1667,7 @@
           },
           "productId": {
             "type": "string",
-            "description": "The subscription add-on's Store ID (`StoreProduct.StoreId`), the one the app bought."
+            "description": "The subscription add-on's Store ID (`StoreProduct.StoreId`), when the app has it. Without it, the portal takes the key holder's newest live subscription: the one just bought, or the one a restore is after."
           }
         }
       },

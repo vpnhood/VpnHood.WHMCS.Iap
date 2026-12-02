@@ -213,9 +213,10 @@ Three properties worth knowing before integrating:
   used to look the purchase up: the portal re-fetches it from the store's own API and
   acts on *that*. A forged body buys nothing. Each store has its own proof: Google Play's
   `purchaseToken`, the App Store's signed transaction (`jws`), Galaxy Store's `purchaseId`,
-  the Microsoft Store's purchase Store ID key (`storeIdKey`) and the add-on's Store ID
-  (`productId`): Microsoft gives the app no receipt, and the key is what it reads the
-  buyer's subscriptions with. The portal keeps the key and renews it before its 30 days.
+  the Microsoft Store's purchase Store ID key (`storeIdKey`; the add-on's Store ID as
+  `productId` where the app has it, else the holder's newest live subscription): Microsoft
+  gives the app no receipt, and the key is what it reads the buyer's subscriptions with.
+  The portal keeps the key and renews it before its 30 days.
 - **The buyer must be the signed-in user.** The purchase's store attribution
   (`obfuscatedAccountId` on Google Play and Galaxy Store, `appAccountToken` on Apple, the
   Store ID key's user id on the Microsoft Store) must equal the session's `userId`, or the
