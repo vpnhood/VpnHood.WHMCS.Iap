@@ -13,7 +13,7 @@ steps for you.
 
 - **Commercial seller status** in Samsung's Seller Portal: Samsung lets no seller charge without it.
 - Your branded Android app on Galaxy Store, built with Samsung IAP (the VpnHood app template's Galaxy Store head
-  uses `VpnHood.AppLogic.Stores.GalaxyStore`). Samsung takes in-app products only after a binary with Samsung IAP in
+  uses `VpnHood.AppLogic.Stores.GalaxyStore.Billing`). Samsung takes in-app products only after a binary with Samsung IAP in
   it is registered.
 - The connector installed and working (see the White-Label Guide), and the **VpnHood! In-App Purchase** addon
   activated in your WHMCS.

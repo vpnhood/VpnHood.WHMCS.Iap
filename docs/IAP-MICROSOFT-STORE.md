@@ -29,7 +29,7 @@ these steps for you.
 ## Prerequisites
 
 - Your branded Windows app in the Microsoft Store, its billing through the Microsoft Store (as VpnHood's CONNECT
-  Store head, `Connect.Windows.Microsoft`, with `VpnHood.AppLogic.Stores.MicrosoftStore`). Partner Center takes add-ons for an app
+  Store head, `Connect.Windows.Microsoft`, with `VpnHood.AppLogic.Stores.MicrosoftStore.Billing`). Partner Center takes add-ons for an app
   that exists; they go through certification as the app does.
 - A **Microsoft Entra ID tenant** where you are a **Global administrator**: Microsoft lets only such an account
   register the app that reads purchases.
