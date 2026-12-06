@@ -174,14 +174,14 @@ class EntitlementService
                 throw new ApiException('This purchase is no longer active.', 410, 'purchase_inactive');
             }
 
-            // ---- catalog gate: unmapped SKUs park loudly, never provision, never ack
-            $mapping = $this->repo->findMapping((int) $app['id'], $record->storeProductId, $record->basePlanId);
-            if ($mapping === null) {
+            // ---- catalog gate: an unsafe mapping parks before any new order or acknowledgment
+            [$mapping, $catalogError] = $this->catalogMappingForPurchase($row, $app, $record);
+            if ($catalogError !== null) {
                 $this->updateRow($row, [
                     'status'     => 'pending',
-                    'last_error' => "no catalog mapping for {$record->storeProductId}/{$record->basePlanId}",
+                    'last_error' => $catalogError,
                 ], $record);
-                $this->repo->alert("vpnhoodiap: purchase for UNMAPPED SKU {$record->storeProductId}/{$record->basePlanId} parked (app #{$app['id']}).");
+                $this->repo->alert("vpnhoodiap: purchase for {$record->storeProductId}/{$record->basePlanId} parked (app #{$app['id']}): $catalogError");
                 throw new ApiException('This product is not available yet. Please contact support.', 422, 'plan_not_available');
             }
 
@@ -265,14 +265,25 @@ class EntitlementService
             // that pointer is what retires it.
             $orders = new OrderProvisioner($this->repo);
             $transactionId = $record->storeOrderId ?? $record->purchaseKey;
+            $appBrand = trim((string) ($app['brand_id'] ?? ''));
             try {
+                if (array_key_exists('brand_binding', $row)) {
+                    Capsule::table('mod_vpnhood_iap_purchases')->where('id', $row['id'])->update([
+                        'brand_binding' => json_encode([
+                            'brandId' => $appBrand,
+                            'productId' => (int) $mapping['whmcs_product_id'],
+                            'billingCycleMonths' => (int) $mapping['billing_cycle_months'],
+                        ], JSON_THROW_ON_ERROR),
+                    ]);
+                }
                 $order = $orders->placeOrder(
                     $clientId,
                     (int) $mapping['whmcs_product_id'],
                     (int) $mapping['billing_cycle_months'],
                     $transactionId,
                     TermSync::dueDateFor($record),
-                    $supersededServiceId === null ? (int) $row['id'] : null
+                    $supersededServiceId === null ? (int) $row['id'] : null,
+                    $appBrand
                 );
             } catch (\Throwable $e) {
                 $this->updateRow($row, ['status' => 'failed', 'last_error' => substr(ApiException::logMessage($e), 0, 500)], $record);
@@ -310,6 +321,36 @@ class EntitlementService
             }
 
             return $this->entitlementFor($record, $order['serviceId'], $row['created_at'] ?? null);
+    }
+
+    private function catalogMappingForPurchase(array $row, array $app, PurchaseRecord $record): array
+    {
+        $appId = (int) $row['app_id'];
+        $saved = (string) ($row['brand_binding'] ?? '');
+        $binding = json_decode($saved, true);
+        if ($saved !== '' && !is_string($binding['brandId'] ?? null)) {
+            return [null, 'The purchase’s saved brand binding is invalid.'];
+        }
+        $brandId = trim((string) ($app['brand_id'] ?? ''));
+        // Older purchase rows have no binding. Their original app used the implicit default.
+        $currentApp = $this->repo->getApp($appId);
+        if ($currentApp === null || $appId !== (int) $app['id']
+            || trim((string) ($currentApp['brand_id'] ?? '')) !== $brandId || ($binding['brandId'] ?? '') !== $brandId) {
+            return [null, 'The current app does not match the purchase’s original app and brand.'];
+        }
+
+        if (isset($binding['productId'], $binding['billingCycleMonths'])) {
+            $mapping = [
+                'whmcs_product_id' => $binding['productId'],
+                'billing_cycle_months' => $binding['billingCycleMonths'],
+            ];
+        } else {
+            $mapping = $this->repo->findMapping($appId, $record->storeProductId, $record->basePlanId);
+        }
+        if ($mapping === null) {
+            return [null, "no catalog mapping for {$record->storeProductId}/{$record->basePlanId}"];
+        }
+        return [$mapping, $this->repo->productBrandError($brandId, (int) $mapping['whmcs_product_id'])];
     }
 
     /**
@@ -569,16 +610,21 @@ class EntitlementService
         if ($exists) {
             return;
         }
+        $values = [
+            'app_id'       => (int) $app['id'],
+            'store'        => $record->store,
+            'purchase_key' => $record->purchaseKey,
+            'user_id'      => $user['id'] ?? null,
+            'status'       => 'pending',
+            'created_at'   => date('Y-m-d H:i:s'),
+            'updated_at'   => date('Y-m-d H:i:s'),
+        ];
+        $brandId = trim((string) ($app['brand_id'] ?? ''));
+        if ($brandId !== '' && $this->repo->supportsPurchaseBrandBinding()) {
+            $values['brand_binding'] = json_encode(['brandId' => $brandId], JSON_THROW_ON_ERROR);
+        }
         try {
-            Capsule::table('mod_vpnhood_iap_purchases')->insert([
-                'app_id'       => (int) $app['id'],
-                'store'        => $record->store,
-                'purchase_key' => $record->purchaseKey,
-                'user_id'      => $user['id'] ?? null,
-                'status'       => 'pending',
-                'created_at'   => date('Y-m-d H:i:s'),
-                'updated_at'   => date('Y-m-d H:i:s'),
-            ]);
+            Capsule::table('mod_vpnhood_iap_purchases')->insert($values);
         } catch (\Throwable $e) {
             // concurrent insert lost the unique-key race — the row exists, which is all we need
         }

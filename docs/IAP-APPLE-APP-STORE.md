@@ -117,10 +117,9 @@ If instead an Events row appears, delivery and signature checks passed:
 
 1. In **App Store Connect → your app → Subscriptions**, create your
    auto-renewable subscriptions and note each **Product ID**.
-2. In **Addons → VpnHood! In-App Purchase → Catalog**, map each Product ID to one of your
-   connector products and its billing cycle. Leave the base-plan field empty —
-   base plans are a Google Play concept; an Apple product maps on its Product
-   ID alone.
+2. In **Addons → VpnHood! In-App Purchase → Catalog**, map each Product ID to a WHMCS product
+   with the same brand ID as the app and select its billing cycle. Leave the base-plan field
+   empty. [Branded app catalog](../README.md#branded-app-catalog)
 
 Only mapped products are ever provisioned. A purchase of an unmapped product is
 refused, never guessed at: it stays **`pending`** on the Purchases tab with the

@@ -187,6 +187,7 @@ class IapRepository
 
     public function createApp(array $data): array
     {
+        $data = $this->withAppBrand($data);
         $data['webhook_token'] = bin2hex(random_bytes(24));
         $data['created_at'] = date('Y-m-d H:i:s');
         $data['updated_at'] = $data['created_at'];
@@ -200,8 +201,36 @@ class IapRepository
 
     public function updateApp(int $id, array $data): void
     {
+        $data = $this->withAppBrand($data);
         $data['updated_at'] = date('Y-m-d H:i:s');
         Capsule::table('mod_vpnhood_iap_apps')->where('id', $id)->update($data);
+    }
+
+    private function withAppBrand(array $data): array
+    {
+        if (!array_key_exists('brand_id', $data)) {
+            return $data;
+        }
+        $brandId = trim((string) $data['brand_id']);
+        if ($brandId !== '' && !preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/D', $brandId)) {
+            throw new \RuntimeException('Enter a valid VpnHood brand ID.');
+        }
+        if ($brandId !== '' && !$this->supportsPurchaseBrandBinding()) {
+            throw new \RuntimeException('The database must have the purchase brand column before a brand can be saved.');
+        }
+        if (Capsule::schema()->hasColumn('mod_vpnhood_iap_apps', 'brand_id')) {
+            $data['brand_id'] = $brandId === '' ? null : $brandId;
+        } elseif ($brandId === '') {
+            unset($data['brand_id']);
+        } else {
+            throw new \RuntimeException('The database must have the app brand column before a brand can be saved.');
+        }
+        return $data;
+    }
+
+    public function supportsPurchaseBrandBinding(): bool
+    {
+        return Capsule::schema()->hasColumn('mod_vpnhood_iap_purchases', 'brand_binding');
     }
 
     /** Removes the app and its catalog mappings. Purchase history is deliberately kept. */
@@ -259,12 +288,51 @@ class IapRepository
             ->leftJoin('mod_vpnhood_iap_apps as a', 'a.id', '=', 'm.app_id')
             ->leftJoin('tblproducts as p', 'p.id', '=', 'm.whmcs_product_id')
             ->orderBy('m.id')
-            ->get(['m.*', 'a.package_name', 'a.store', 'p.name as product_name'])
+            ->get(['m.*', 'a.package_name', 'a.store', 'p.name as product_name', 'p.id as product_id',
+                'p.servertype as servertype', 'p.configoption2 as configoption2', 'p.configoption6 as configoption6'])
             ->map(fn ($row) => (array) $row)->all();
+    }
+
+    /**
+     * Only an explicit product brand can match an explicitly branded app. Empty settings retain
+     * the legacy behavior. Other providers have no VpnHood brand contract.
+     */
+    public static function matchesProductBrand(?string $appBrand, array $product): bool
+    {
+        $appBrand = trim((string) $appBrand);
+        $productBrand = match ($product['servertype'] ?? '') {
+            'vpnhoodpartner' => trim((string) ($product['configoption2'] ?? '')),
+            'vpnhoodstore' => trim((string) ($product['configoption6'] ?? '')),
+            default => '',
+        };
+        return $appBrand === $productBrand;
+    }
+
+    public function productBrandError(?string $appBrand, int $productId): ?string
+    {
+        $product = Capsule::table('tblproducts')->where('id', $productId)->first(['servertype', 'configoption2', 'configoption6']);
+        if ($product === null) {
+            return 'That WHMCS product no longer exists.';
+        }
+        return self::matchesProductBrand($appBrand, (array) $product)
+            ? null : 'The app and the WHMCS product must use the same brand.';
+    }
+
+    private function assertBindable(int $appId, int $productId): void
+    {
+        $app = $this->getApp($appId);
+        if ($app === null) {
+            throw new \RuntimeException('That app no longer exists.');
+        }
+        $error = $this->productBrandError($app['brand_id'] ?? null, $productId);
+        if ($error !== null) {
+            throw new \RuntimeException($error);
+        }
     }
 
     public function addProductMapping(array $data): void
     {
+        $this->assertBindable((int) $data['app_id'], (int) $data['whmcs_product_id']);
         $exists = Capsule::table('mod_vpnhood_iap_products')
             ->where('app_id', $data['app_id'])
             ->where('store_product_id', $data['store_product_id'])
@@ -284,6 +352,12 @@ class IapRepository
     /** Flip whether the app offers this plan; redemption is untouched either way. */
     public function setProductSellable(int $id, bool $sellable): void
     {
+        if ($sellable) {
+            $mapping = Capsule::table('mod_vpnhood_iap_products')->find($id);
+            if ($mapping !== null) {
+                $this->assertBindable((int) $mapping->app_id, (int) $mapping->whmcs_product_id);
+            }
+        }
         Capsule::table('mod_vpnhood_iap_products')->where('id', $id)
             ->update(['sellable' => $sellable ? 1 : 0]);
     }
@@ -295,23 +369,26 @@ class IapRepository
      */
     public function sellableProductIds(int $appId): array
     {
-        $ids = Capsule::table('mod_vpnhood_iap_products')
-            ->where('app_id', $appId)
-            ->where('enabled', 1)
-            ->where('sellable', 1)
-            ->pluck('store_product_id')->all();
-        return array_values(array_unique(array_map('strval', $ids)));
+        return array_values(array_unique(array_column($this->findSellableMappings($appId), 'store_product_id')));
     }
 
     /** The sellable rows themselves, shortest cycle first — the plans-page order. */
     public function findSellableMappings(int $appId): array
     {
-        return Capsule::table('mod_vpnhood_iap_products')
-            ->where('app_id', $appId)
-            ->where('enabled', 1)
-            ->where('sellable', 1)
-            ->orderBy('billing_cycle_months')
-            ->get()->map(fn ($row) => (array) $row)->all();
+        $app = $this->getApp($appId);
+        if ($app === null) {
+            return [];
+        }
+        return Capsule::table('mod_vpnhood_iap_products as m')
+            ->join('tblproducts as p', 'p.id', '=', 'm.whmcs_product_id')
+            ->where('m.app_id', $appId)
+            ->where('m.enabled', 1)
+            ->where('m.sellable', 1)
+            ->orderBy('m.billing_cycle_months')
+            ->get(['m.*', 'p.servertype', 'p.configoption2', 'p.configoption6'])
+            ->map(fn ($row) => (array) $row)
+            ->filter(fn ($row) => self::matchesProductBrand($app['brand_id'] ?? null, $row))
+            ->values()->all();
     }
 
     // -- pricing (read-only core access, the same rows the cart bills from) --

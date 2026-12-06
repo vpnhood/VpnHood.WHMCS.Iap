@@ -35,7 +35,7 @@ function vpnhoodiap_config(): array
     return [
         'name'        => 'VpnHood! In-App Purchase',
         'description' => 'Processes app-store purchases (Google Play / Apple / Microsoft) into WHMCS clients, orders and paid invoices, delivering VpnHood access codes through the install\'s provisioning module.',
-        'version'     => '1.8.19',
+        'version'     => '1.8.20',
         'author'      => 'VpnHood',
         'fields'      => [
             'AdminAlertEmail' => [
@@ -93,6 +93,7 @@ function vpnhoodiap_activate(): array
                 $table->increments('id');
                 $table->string('store', 16); // googleplay | appstore | microsoft | web (no store)
                 $table->string('package_name'); // android package / apple bundle id / ms store id
+                $table->string('brand_id', 64)->nullable();
                 $table->text('oauth_client_ids')->nullable(); // comma separated aud allowlist for sign-in idTokens
                 $table->text('credentials')->nullable(); // encrypted JSON, store-specific (SA key / .p8 / AAD)
                 $table->string('pubsub_service_account')->nullable(); // googleplay: OIDC push identity
@@ -200,6 +201,7 @@ function vpnhoodiap_activate(): array
                 $table->integer('client_id')->unsigned()->nullable()->index();
                 $table->integer('service_id')->unsigned()->nullable()->index();
                 $table->integer('whmcs_order_id')->unsigned()->nullable();
+                $table->text('brand_binding')->nullable(); // original app brand and WHMCS product for fulfillment retries
                 $table->enum('status', [
                     'pending', 'provisioned',
                     'on_hold', 'canceled', 'expired', 'refunded', 'failed',
@@ -915,6 +917,9 @@ function vpnhoodiap_output(array $vars): void
                 if ($data['package_name'] === '') {
                     throw new \RuntimeException('Package / bundle name is required.');
                 }
+                if (isset($_POST['brand_id'])) {
+                    $data['brand_id'] = trim((string) $_POST['brand_id']);
+                }
                 // credentials are write-only: an empty field means "keep the stored value"
                 $credentials = trim((string) ($_POST['credentials'] ?? ''));
                 if ($credentials !== '') {
@@ -1042,9 +1047,9 @@ function vpnhoodiap_renderApps(IapRepository $repo, string $modulelink, int $edi
         . '<a href="' . htmlspecialchars($apiUrl) . '/openapi.json" target="_blank" rel="noopener">API document</a></p>';
 
     echo '<table class="table table-striped"><thead><tr>'
-        . '<th>ID</th><th>Store</th><th>Package / Bundle</th><th>Status</th><th>Webhook URL</th><th></th></tr></thead><tbody>';
+        . '<th>ID</th><th>Store</th><th>Package / Bundle</th><th>Brand ID</th><th>Status</th><th>Webhook URL</th><th></th></tr></thead><tbody>';
     if (empty($apps)) {
-        echo '<tr><td colspan="6" class="text-center text-muted">No store apps configured yet.</td></tr>';
+        echo '<tr><td colspan="7" class="text-center text-muted">No store apps configured yet.</td></tr>';
     }
     foreach ($apps as $a) {
         $badge = $a['status'] === 'active' ? 'success' : 'default';
@@ -1052,6 +1057,7 @@ function vpnhoodiap_renderApps(IapRepository $repo, string $modulelink, int $edi
             . '<td>' . (int) $a['id'] . '</td>'
             . '<td>' . htmlspecialchars($a['store']) . '</td>'
             . '<td><code>' . htmlspecialchars($a['package_name']) . '</code></td>'
+            . '<td>' . htmlspecialchars($a['brand_id'] ?? '') . '</td>'
             . '<td><span class="label label-' . $badge . '">' . htmlspecialchars($a['status']) . '</span></td>'
             . '<td><code style="font-size:11px">' . htmlspecialchars($repo->webhookUrl($a)) . '</code></td>'
             . '<td><a class="btn btn-xs btn-default" href="' . $modulelink . '&tab=apps&id=' . (int) $a['id'] . '">Edit</a> '
@@ -1087,6 +1093,10 @@ function vpnhoodiap_renderApps(IapRepository $repo, string $modulelink, int $edi
         . '<input type="text" name="oauth_client_ids" class="form-control" value="'
         . ($isEdit ? htmlspecialchars($app['oauth_client_ids'] ?? '') : '') . '">'
         . '<p class="help-block">Allowed "aud" values for sign-in id tokens (Google/Apple client ids of the app).</p></div>';
+    echo '<div class="form-group"><label>Brand ID</label>'
+        . '<input type="text" name="brand_id" class="form-control" maxlength="64" value="'
+        . htmlspecialchars($app['brand_id'] ?? '') . '">'
+        . '<p class="help-block">Use the same VpnHood brand ID on this app and its WHMCS products. Leave blank for legacy products using the provider default.</p></div>';
     echo '<div class="form-group"><label>Pub/Sub Push Service Account (Google Play only)</label>'
         . '<input type="text" name="pubsub_service_account" class="form-control" value="'
         . ($isEdit ? htmlspecialchars($app['pubsub_service_account'] ?? '') : '') . '">'
@@ -1108,12 +1118,15 @@ function vpnhoodiap_renderApps(IapRepository $repo, string $modulelink, int $edi
 function vpnhoodiap_renderCatalog(IapRepository $repo, string $modulelink): void
 {
     $mappings = $repo->allProductMappings();
+    $apps = array_column($repo->allApps(), null, 'id');
     echo '<table class="table table-striped"><thead><tr>'
         . '<th>App</th><th>Store</th><th>Store Product</th><th>Base Plan</th><th>WHMCS Product</th><th>Cycle (months)</th><th>Enabled</th><th>Sellable</th><th></th></tr></thead><tbody>';
     if (empty($mappings)) {
         echo '<tr><td colspan="9" class="text-center text-muted">No catalog mappings. Purchases for unmapped SKUs are parked, never delivered.</td></tr>';
     }
     foreach ($mappings as $m) {
+        $app = $apps[$m['app_id']] ?? null;
+        $productAvailable = $app !== null && $m['product_id'] !== null && IapRepository::matchesProductBrand($app['brand_id'] ?? null, $m);
         // the app implies the store, but a package name alone does not show it — and per-store
         // catalogs are the whole point of mapping by app, so say it outright
         echo '<tr>'
@@ -1121,7 +1134,11 @@ function vpnhoodiap_renderCatalog(IapRepository $repo, string $modulelink): void
             . '<td><code>' . htmlspecialchars($m['store'] ?? '') . '</code></td>'
             . '<td><code>' . htmlspecialchars($m['store_product_id']) . '</code></td>'
             . '<td><code>' . htmlspecialchars($m['store_base_plan_id']) . '</code></td>'
-            . '<td>#' . (int) $m['whmcs_product_id'] . ' ' . htmlspecialchars($m['product_name'] ?? '') . '</td>'
+            . '<td>#' . (int) $m['whmcs_product_id'] . ' ' . htmlspecialchars($m['product_name'] ?? '')
+            . (!$productAvailable
+                ? ' <span class="label label-danger" title="The app and product must exist and use the same brand.">Unavailable</span>'
+                : '')
+            . '</td>'
             . '<td>' . ((int) $m['billing_cycle_months'] === 0 ? 'one-time' : (int) $m['billing_cycle_months']) . '</td>'
             . '<td>' . ($m['enabled'] ? 'Yes' : 'No') . '</td>'
             . '<td>' . ($m['sellable'] ? 'Yes' : 'No')
@@ -1141,7 +1158,6 @@ function vpnhoodiap_renderCatalog(IapRepository $repo, string $modulelink): void
     }
     echo '</tbody></table>';
 
-    $apps = $repo->allApps();
     $products = $repo->whmcsProducts();
     echo '<hr><h4>Add Mapping</h4>';
     echo '<form method="post" action="' . $modulelink . '&tab=catalog" class="form-inline">';
@@ -1163,7 +1179,8 @@ function vpnhoodiap_renderCatalog(IapRepository $repo, string $modulelink): void
     echo '<label class="checkbox-inline" title="untick for a retired SKU that must still redeem"><input type="checkbox" name="sellable" checked> sellable</label> ';
     echo '<button class="btn btn-success">Add</button>';
     echo '</form>';
-    echo '<p class="help-block">Mapping unit is the plan: (store product id, base plan) → (WHMCS product, cycle). A plan without a mapping is simply not sellable in that app.</p>';
+    echo '<p class="help-block">Mapping unit is the plan: (store product id, base plan) → (WHMCS product, cycle). A plan without a mapping is simply not sellable in that app.'
+        . ' Match the app’s Brand ID to the brand selected on the WHMCS product.</p>';
 }
 
 /**

@@ -31,8 +31,12 @@ $service = new PlanService($repo);
 $currency = $repo->defaultCurrency();
 ok("default currency: #{$currency['id']} {$currency['code']}");
 
-// throwaway pid: pricing rows only — PlanService never reads tblproducts
-$fakePid = 900000 + random_int(0, 99999);
+// throwaway product, hidden and retired: the plans read its pricing, and its brand (vpnhoodstore's Brand, blank = the
+// project's default, which an app with no brand takes)
+$fakePid = (int) Capsule::table('tblproducts')->insertGetId([
+    'type' => 'other', 'gid' => 0, 'name' => "IAP plans test $marker", 'paytype' => 'recurring',
+    'servertype' => 'vpnhoodstore', 'configoption6' => '', 'hidden' => 1, 'retired' => 1,
+]);
 Capsule::table('tblpricing')->insert([
     ['type' => 'product', 'relid' => $fakePid, 'currency' => $currency['id'],
         'monthly' => '7.90', 'quarterly' => '-1.00', 'annually' => '46.80'],
@@ -120,6 +124,7 @@ try {
     Capsule::table('mod_vpnhood_iap_products')->whereIn('app_id', [$webAppId, $playAppId])->delete();
     Capsule::table('mod_vpnhood_iap_apps')->whereIn('id', [$webAppId, $playAppId])->delete();
     Capsule::table('tblpricing')->where('type', 'product')->where('relid', $fakePid)->delete();
+    Capsule::table('tblproducts')->where('id', $fakePid)->delete();
     ok('fixtures cleaned up');
 }
 

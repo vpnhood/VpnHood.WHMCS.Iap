@@ -143,7 +143,8 @@ If instead an Events row appears, delivery and authentication are fine:
 1. In **Play Console → Monetize → Subscriptions**, create your subscriptions
    with base plans (and offers, if you use them).
 2. In **Addons → VpnHood! In-App Purchase → Catalog**, map each `(product id, base plan id)`
-   pair to one of your connector products and its billing cycle.
+   pair to a WHMCS product with the same brand ID as the app and select its billing cycle.
+   [Branded app catalog](../README.md#branded-app-catalog)
 
 Only mapped products are ever provisioned. A purchase of an unmapped product is
 refused, never guessed at: it stays **`pending`** on the Purchases tab with the

@@ -191,6 +191,27 @@ Pub/Sub topic and a push subscription delivers to you:
 3. No extra auth field: ASSN payloads are signed JWS whose x5c chain the module pins to
    Apple Root CA-G3.
 
+## Branded app catalog
+
+Update the VpnHood provisioning module and its upstream Hub before enabling explicit app brands.
+In the addon's **Apps** tab, set the app's **Brand ID** to the ID your provider issued. Select
+that same brand on each mapped WHMCS product's **Module Settings** tab. The catalog checks the
+match when you add a mapping and before each new fulfillment. An existing app with a blank
+brand can continue to use products with the default brand setting and other provisioning modules.
+Existing delivered orders are renewed and restored through their saved services.
+
+Fresh installations include both brand fields. On an existing installation, back up the
+database and have the administrator add the fields before configuring the first branded app:
+
+```sql
+ALTER TABLE mod_vpnhood_iap_apps ADD COLUMN brand_id VARCHAR(64) NULL;
+ALTER TABLE mod_vpnhood_iap_purchases ADD COLUMN brand_binding TEXT NULL;
+```
+
+Give any existing purchases awaiting delivery time to finish before changing their app's brand.
+An existing app that uses the provider's default can stay blank. To use an explicit default
+brand ID on the app, also select that named brand on each of its WHMCS products.
+
 ## Development & testing
 
 The dev WHMCS and its deploy tooling live in the sibling [VpnHood.WHMCS] repo:

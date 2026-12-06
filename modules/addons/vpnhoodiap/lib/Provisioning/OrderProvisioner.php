@@ -70,11 +70,12 @@ class OrderProvisioner
      *                         null keeps WHMCS's own order date + cycle
      * @param ?int $purchaseId the ledger row the order delivers, which learns the order as soon as
      *                         the code exists; null outside a purchase
+     * @param ?string $appBrand the purchase's original brand (empty for the implicit default)
      * @return array{orderId:int, invoiceId:int, serviceId:int}
      * @throws ApiException
      */
     public function placeOrder(int $clientId, int $whmcsProductId, int $billingCycleMonths, string $transactionId,
-        ?string $dueDate, ?int $purchaseId = null): array
+        ?string $dueDate, ?int $purchaseId = null, ?string $appBrand = null): array
     {
         self::captureInvoices();
         self::$addOrderInvoices = [];
@@ -117,6 +118,14 @@ class OrderProvisioner
                 $this->localApi('UpdateClientProduct', ['serviceid' => $serviceId, 'nextduedate' => $dueDate]);
             }
 
+            // Recheck after AddOrder work in case an admin changed the product in the meantime.
+            if ($appBrand !== null) {
+                $error = $this->repo->productBrandError($appBrand, $whmcsProductId);
+                if ($error !== null) {
+                    throw new ApiException('This product is not available yet. Please contact support.', 422, 'plan_not_available',
+                        new \RuntimeException($error));
+                }
+            }
             // provision through the product's own module; the payment is not recorded yet
             $this->localApi('AcceptOrder', [
                 'orderid'   => $orderId,
