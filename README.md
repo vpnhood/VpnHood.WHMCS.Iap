@@ -101,7 +101,8 @@ person may hold is taken back:
   out, but for the device buying or signing in now when its Google or Apple sign-in with
   that address opened its session; they lose their restore keys; all but the ones that
   sign-in vouches for are taken off the account, and those keep only their Google or Apple
-  sign-ins with that address;
+  sign-ins with that address (a sign-in with another address that was signing in just then
+  opens no session: the person signs in with one the account still has);
 - the account loses its other users, its contacts and its pending invitations, and takes the
   proven address as its contact address, so its mail, a later order's code included, reaches
   the owner. If WHMCS refuses that address (another account uses it), the purchase is parked

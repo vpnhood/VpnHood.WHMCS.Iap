@@ -85,13 +85,13 @@ class AccountService
         if ($user['client_id'] !== null) {
             $clientId = (int) $user['client_id'];
             $owner = $repo->clientOwnerUser($clientId);
-            if ($owner === null) {
+            if ($owner === null && self::isOpenClient($clientId)) {
                 $repo->alert("vpnhoodiap: client #$clientId of app account #{$user['id']} has no owner login: the binding is used"
                     . ' as it is and nothing is secured.');
 
                 return $clientId;
             }
-            if (self::isOpenClient($clientId) && $this->bindingBacked($repo, $user, $owner)) {
+            if ($owner !== null && self::isOpenClient($clientId) && $this->bindingBacked($repo, $user, $owner)) {
                 if ($repo->providerReportsAddress((int) $user['id'], (string) $owner->email)) {
                     $this->secureLogin($repo, $owner, $clientId, $repo->accountsVouchingFor($clientId, (string) $owner->email),
                         (string) $owner->email, $keepSessionId);
@@ -100,8 +100,8 @@ class AccountService
                 return $clientId;
             }
             $repo->unbindUser((int) $user['id']);
-            $repo->alert("vpnhoodiap: app account #{$user['id']} was taken off client #$clientId, which is closed, or whose owner login"
-                . ' signs in with an address none of the account\'s sign-ins vouches for; it is settled again as an account bound to none.');
+            $repo->alert("vpnhoodiap: app account #{$user['id']} was taken off client #$clientId, which is closed or gone, or whose owner"
+                . ' login signs in with an address none of the account\'s sign-ins vouches for; it is settled again as an account bound to none.');
         }
 
         $vouched = $repo->providerReportsAddress((int) $user['id'], $email);

@@ -205,7 +205,7 @@
             }
           },
           "403": {
-            "description": "The package name is not a registered app (`unknown_app`); the provider has not verified the email (`provider_email_unverified`); the password form's login has no account here and owns no client, or the account it reaches was joined by a Google or Apple sign-in while its owner has not confirmed the address (`no_account` — the password grant never creates an account), or several app accounts sit on its clients (`account_ambiguous` — support merges them).",
+            "description": "The package name is not a registered app (`unknown_app`); the provider has not verified the email (`provider_email_unverified`); the password form's login has no account here and owns no client, or the account it reaches was joined by a Google or Apple sign-in while its owner has not confirmed the address (`no_account` — the password grant never creates an account); on the provider form, `no_account` when securing the account's owner took this sign-in off the account, which keeps only sign-ins with the proven address, or several app accounts sit on its clients (`account_ambiguous` — support merges them).",
             "content": {
               "application/problem+json": {
                 "schema": {

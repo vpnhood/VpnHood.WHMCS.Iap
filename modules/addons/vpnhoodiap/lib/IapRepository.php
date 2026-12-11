@@ -1131,7 +1131,9 @@ class IapRepository
             return false;
         }
         $identity = Capsule::table('mod_vpnhood_iap_sessions as s')
-            ->join('mod_vpnhood_iap_identities as i', 'i.id', '=', 's.identity_id')
+            ->join('mod_vpnhood_iap_identities as i', function ($join) {
+                $join->on('i.id', '=', 's.identity_id')->on('i.user_id', '=', 's.user_id');
+            })
             ->where('s.id', $sessionId)
             ->first(['i.user_id', 'i.provider', 'i.email']);
 
@@ -1156,6 +1158,19 @@ class IapRepository
     public function identityId(string $provider, string $subject): ?int
     {
         $id = Capsule::table('mod_vpnhood_iap_identities')->where('provider', $provider)->where('provider_subject', $subject)->value('id');
+
+        return $id !== null ? (int) $id : null;
+    }
+
+    /**
+     * The sign-in method that authenticated a request, while it still belongs to the account: null once
+     * securing the account's owner took it off (a retained account keeps only its Google or Apple sign-ins
+     * with the proven address), and no session may then be opened with it.
+     */
+    public function identityStillOn(string $provider, string $subject, int $userId): ?int
+    {
+        $id = Capsule::table('mod_vpnhood_iap_identities')->where('provider', $provider)->where('provider_subject', $subject)
+            ->where('user_id', $userId)->value('id');
 
         return $id !== null ? (int) $id : null;
     }

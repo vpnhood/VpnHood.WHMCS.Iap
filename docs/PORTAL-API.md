@@ -320,7 +320,7 @@ keep the money for.
 | `unknown_app` | 403 | The package name is not registered on this portal |
 | `provider_email_unverified` | 403 | Google/Apple has not verified the signed-in email |
 | `purchase_account_mismatch` | 403 | The purchase belongs to a different account |
-| `no_account` | 403 | Password sign-in: this login has no app account of its own here, or the account it reaches was joined by a Google or Apple sign-in while its owner has not confirmed the address |
+| `no_account` | 403 | Password sign-in: this login has no app account of its own here, or the account it reaches was joined by a Google or Apple sign-in while its owner has not confirmed the address. Provider sign-in: this sign-in was taken off the account when its owner's address was confirmed (the account keeps only sign-ins with that address); sign in with one it still has |
 | `account_ambiguous` | 403 | Password sign-in: more than one app account belongs to this login; support merges them |
 | `unsupported_provider` | 400 | Sign-in provider is not `google` or `apple` |
 | `unknown_store` | 400 | Store is not one this API knows |

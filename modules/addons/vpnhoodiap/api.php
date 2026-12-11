@@ -313,8 +313,15 @@ function vpnhoodiap_createSession(IapRepository $repo, array $request): array
     // Never throws: a sign-in must not fail over an entitlement they could also restore.
     (new LegacyStoreHandover($repo))->claimFor($user, $identity['email'], $clientLanguage);
 
-    return [201, vpnhoodiap_sessionBody($user, (string) $app['store'],
-        $repo->identityId($identityProvider->providerId(), $identity['subject']))];
+    // securing the account's owner keeps only its Google or Apple sign-ins with the proven address: one with
+    // another address (a mixed account another sign-in vouched for) is gone, and opens no session
+    $identityId = $repo->identityStillOn($identityProvider->providerId(), $identity['subject'], (int) $user['id']);
+    if ($identityId === null) {
+        throw new ApiException('This sign-in was taken off the account when its owner\'s address was confirmed. Sign in with'
+            . ' a method the account still has.', 403, 'no_account');
+    }
+
+    return [201, vpnhoodiap_sessionBody($user, (string) $app['store'], $identityId)];
 }
 
 /**

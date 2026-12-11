@@ -909,6 +909,44 @@ try {
     Capsule::table('tblusers_clients')->insert(['auth_user_id' => $orphanLoginId, 'client_id' => $orphanClientId, 'owner' => 1,
         'created_at' => $now, 'updated_at' => $now]);
 
+    // a client with no owner row that is closed is dropped like any closed client
+    $gone = $repo->findOrCreateUser('google', "$marker-gone", "attach-gone-$marker@vpnhood.test", true, 'Gone');
+    $repo->linkUserClient((int) $gone['id'], $orphanClientId);
+    Capsule::table('tblusers_clients')->where('client_id', $orphanClientId)->delete();
+    localAPI('CloseClient', ['clientid' => $orphanClientId]);
+    $accounts->attachIdentity($repo, $gone, "attach-gone-$marker@vpnhood.test") === null && $repo->getUser((int) $gone['id'])['client_id'] === null
+        ? ok('a closed client with no owner row is dropped, not used') : bad('a closed client with no owner row was used');
+    Capsule::table('tblusers_clients')->insert(['auth_user_id' => $orphanLoginId, 'client_id' => $orphanClientId, 'owner' => 1,
+        'created_at' => $now, 'updated_at' => $now]);
+
+    // a mixed account: the Google sign-in vouches for the owner; an Apple sign-in with another address signing in just then
+    $mixedEmail = "attach-mixed-$marker@vpnhood.test";
+    $mixedClientId = makeClient($mixedEmail, newPassword('Sh'), 'Mixed', $clientIds);
+    $mixed = $repo->findOrCreateUser('google', "$marker-mixed-google", $mixedEmail, true, 'Mixed');
+    $repo->linkUserClient((int) $mixed['id'], $mixedClientId);
+    Capsule::table('mod_vpnhood_iap_identities')->insert(['user_id' => (int) $mixed['id'], 'provider' => 'apple',
+        'provider_subject' => "$marker-mixed-apple", 'email' => "attach-mixed-relay-$marker@vpnhood.test", 'created_at' => $now, 'updated_at' => $now]);
+    $repo->identityStillOn('apple', "$marker-mixed-apple", (int) $mixed['id']) !== null
+        ? ok('premise: the Apple sign-in is on the account before') : bad('premise broken: no Apple sign-in on the account');
+    $accounts->attachIdentity($repo, $repo->getUser((int) $mixed['id']), "attach-mixed-relay-$marker@vpnhood.test");
+    $repo->identityStillOn('apple', "$marker-mixed-apple", (int) $mixed['id']) === null
+        && $repo->identityStillOn('google', "$marker-mixed-google", (int) $mixed['id']) !== null
+        ? ok('securing takes the Apple sign-in of another address off the account and keeps the Google one, so that sign-in opens no session')
+        : bad('the mixed account\'s sign-ins are not as they should be');
+
+    // a session named to be kept, whose recorded sign-in is another account's, is not kept
+    $pairEmail = "attach-pair-$marker@vpnhood.test";
+    $pairClientId = makeClient($pairEmail, newPassword('Si'), 'Pair', $clientIds);
+    $pair = $repo->findOrCreateUser('google', "$marker-pair", $pairEmail, true, 'Pair');
+    $repo->linkUserClient((int) $pair['id'], $pairClientId);
+    $pairOther = $repo->findOrCreateUser('google', "$marker-pair-other", "attach-pair-other-$marker@vpnhood.test", true, 'Pair Other');
+    $repo->linkUserClient((int) $pairOther['id'], $pairClientId);
+    $forged = (new SessionService($repo))->issue((int) $pairOther['id'], null, $repo->identityId('google', "$marker-pair"))['token'];
+    $forgedId = (int) Capsule::table('mod_vpnhood_iap_sessions')->where('token_hash', hash('sha256', $forged))->value('id');
+    $accounts->attachIdentity($repo, $repo->getUser((int) $pair['id']), $pairEmail, $forgedId);
+    !Capsule::table('mod_vpnhood_iap_sessions')->where('id', $forgedId)->exists()
+        ? ok('a session whose recorded sign-in belongs to another app account is not kept') : bad('a session of another account was kept');
+
     // -- 12. the accounts 1.8.24 and 1.8.25 secured without closing them to others ---------------------
     $earlyEmail = "attach-early-$marker@vpnhood.test";
     $earlyPassword = newPassword('Sg');
