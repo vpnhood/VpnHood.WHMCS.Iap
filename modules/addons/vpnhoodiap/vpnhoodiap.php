@@ -143,7 +143,7 @@ function vpnhoodiap_activate(): array
                 $table->boolean('email_verified_claim')->default(false);
                 // set by 1.8.23 and older when a purchase attached to a WHMCS client whose
                 // owner had not confirmed the address; nothing sets it now, and
-                // AccountService::secureFlaggedAccounts brings such accounts over (README)
+                // AccountService::secureAccountsFromEarlierVersions brings such accounts over (README)
                 $table->boolean('requires_email_verification')->default(false);
                 $table->integer('client_id')->unsigned()->nullable()->index();
                 $table->string('external_uid', 36)->unique(); // UUID: GooglePlay obfuscatedAccountId AND Apple appAccountToken

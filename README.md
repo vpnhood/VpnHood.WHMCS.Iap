@@ -82,26 +82,30 @@ own the mailbox. So before the app joins its account, or the next time an accoun
 joined earlier signs in or buys with a Google or Apple sign-in of that address, that login
 gets a new random password nobody knows, its website sessions and remember-me cookies end,
 so do its app sessions, its two-factor authentication and security question are removed,
+the pending invitations to its account are cancelled (users already on the account stay),
 and its address reads confirmed. Whoever owns the mailbox then enters the website with
 **Forgot password**, which mails that address. The addon mails nothing about it, and a
 login that confirmed its address is left as it is. A WHMCS password proves the login, not
 the mailbox, so the app's password form never does this.
 
-The app's email-and-password form signs a login into an account only when that login, and
-the owner of the account it reaches, have confirmed their addresses; otherwise it answers
-`no_account`, and the person signs in with Google or Apple or confirms the address on the
-website first.
+The app's email-and-password form signs a login in to its own account whether or not the
+login confirmed its address. It refuses (`no_account`) only an account a Google or Apple
+sign-in already joined while its owner has not confirmed the address, as that password may
+be a stranger's: the person signs in with Google or Apple, which secures the login, or
+confirms the address on the website. The upgrade command below secures the accounts earlier
+versions left that way, so the form does not meet one.
 
-**Upgrading from 1.8.23 or older.** Those versions closed the client area of an account a
-purchase had joined until its owner confirmed the address; nothing is closed now. Run this
-once in the WHMCS folder after the update: it brings the accounts an older version closed
-to the state above and prints how many there were (usually 0).
+**Upgrading from 1.8.24 or older.** Run this once in the WHMCS folder after the update. It
+brings the accounts earlier versions left to the state above and prints how many there
+were: those that 1.8.23 and older closed until their owner confirmed the address (nothing
+is closed now), and those a Google or Apple sign-in joined before 1.8.24 while their owner
+had not confirmed it.
 
 ```bash
 php -r 'require "init.php"; require "modules/addons/vpnhoodiap/vpnhoodiap.php";
 require "modules/addons/vpnhoodiap/lib/Provisioning/AccountService.php";
 echo (new WHMCS\Module\Addon\VpnHoodIap\Provisioning\AccountService())
-    ->secureFlaggedAccounts(new WHMCS\Module\Addon\VpnHoodIap\IapRepository()), "\n";'
+    ->secureAccountsFromEarlierVersions(new WHMCS\Module\Addon\VpnHoodIap\IapRepository()), "\n";'
 ```
 
 The update leaves `includes/hooks/vpnhoodiap-verify-gate.php` empty; deleting it is fine.
@@ -172,10 +176,10 @@ Everything extracts at the WHMCS root.
   charge onto a paid invoice and cancels leftover renewal invoices; 9.1's default (*Full
   compliance*) refuses both, so store renewals and account deletions fail.
 - The addon activated (until then the public endpoints answer 404).
-- WHMCS's **Email Verification** (General Settings) on, so website customers can confirm
-  their address: the app's email-and-password form signs in only a login that has
-  ([Accounts that already exist in WHMCS](#accounts-that-already-exist-in-whmcs)). Google
-  and Apple sign-ins need nothing more: their proof of the address stands for it.
+- No email-verification setting is required: Google's and Apple's proof of the address
+  stands for it. With WHMCS's **Email Verification** (General Settings) on, website
+  customers confirm their address and keep their password when they later sign in to the
+  app with Google or Apple ([Accounts that already exist in WHMCS](#accounts-that-already-exist-in-whmcs)).
 - The bookkeeping gateway `vpnhoodiappay` (*In-App Purchase*): the addon registers it
   itself and keeps it off the order form, so there is nothing to activate.
 - Products for each sellable plan, using `vpnhoodstore` (hub) or `vpnhoodpartner`

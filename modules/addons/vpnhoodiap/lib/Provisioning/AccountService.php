@@ -5,6 +5,7 @@ namespace WHMCS\Module\Addon\VpnHoodIap\Provisioning;
 use WHMCS\Database\Capsule;
 use WHMCS\Module\Addon\VpnHoodIap\IapRepository;
 use WHMCS\User\User;
+use WHMCS\User\User\UserInvite;
 
 if (!defined('WHMCS') && !defined('VPNHOODIAP_TEST')) {
     die('This file cannot be accessed directly');
@@ -105,14 +106,20 @@ class AccountService
         return strtolower(trim($a)) === strtolower(trim($b));
     }
 
-    /** The client the login owns: of several, the one whose contact address is this address too, else the oldest. */
-    private function ownedClientOf(User $login, string $email): ?int
+    /** The clients the login owns, oldest first. */
+    private function ownedClientIds(User $login): array
     {
-        $clientIds = array_map('intval', Capsule::table('tblusers_clients')
+        return array_map('intval', Capsule::table('tblusers_clients')
             ->where('auth_user_id', (int) $login->id)
             ->where('owner', 1)
             ->orderBy('client_id')
             ->pluck('client_id')->all());
+    }
+
+    /** The client the login owns: of several, the one whose contact address is this address too, else the oldest. */
+    private function ownedClientOf(User $login, string $email): ?int
+    {
+        $clientIds = $this->ownedClientIds($login);
         if ($clientIds === []) {
             return null;
         }
@@ -140,7 +147,9 @@ class AccountService
      * address reads confirmed. Its second factor and security question go too: whoever
      * set them would otherwise stand between the mailbox's owner and WHMCS's "forgot
      * password", which mails that address and is how that owner enters the web portal.
-     * A login that has confirmed its address is left as it is. Mails nothing.
+     * The pending invitations to the clients it owns are cancelled, as they may be that
+     * person's way back in; users who already joined those clients stay. A login that has
+     * confirmed its address is left as it is. Mails nothing.
      *
      * @return bool whether the login was secured (it had not confirmed its address)
      */
@@ -157,23 +166,43 @@ class AccountService
         $login->save();
         $login->setEmailVerificationCompleted();
         $repo->endAppSessionsOfWhmcsLogin((int) $login->id);
+        $cancelled = $this->cancelPendingInvites($login);
         logActivity('VpnHood! IAP: an app identity proved the address of login #' . (int) $login->id
             . '; its unconfirmed password, sessions, second factor and security question were replaced'
+            . ($cancelled > 0 ? ", $cancelled pending invitation(s) to its account cancelled" : '')
             . ' and the address marked confirmed', $clientId);
 
         return true;
     }
 
+    /** Cancel the pending invitations to the clients this login owns, as WHMCS's own Cancel does. */
+    private function cancelPendingInvites(User $login): int
+    {
+        $cancelled = 0;
+        foreach ($this->ownedClientIds($login) as $clientId) {
+            foreach (UserInvite::ofAccount($clientId)->pending()->get() as $invite) {
+                $invite->cancel();
+                $cancelled++;
+            }
+        }
+
+        return $cancelled;
+    }
+
     /**
-     * Accounts an earlier version held behind its email gate (requires_email_verification),
-     * brought to the state attaching makes now: the owner login of each one's client is
-     * secured (secureLogin) and the flag cleared. Run once by hand after an upgrade from
-     * 1.8.23 or older (README, Upgrading); a no-op when nothing is flagged.
+     * The accounts earlier versions left with an owner login that never confirmed its address,
+     * brought to the state attaching makes now, so the password form never meets one: the ones
+     * 1.8.23 and older held behind their email gate (requires_email_verification, the flag
+     * cleared), and the ones a Google or Apple sign-in of the account vouches for while its
+     * client's owner login has not confirmed that address (joined before 1.8.24, which secures
+     * at that sign-in). Each owner login is secured (secureLogin). Run once by hand after an
+     * upgrade from 1.8.24 or older (README, Upgrading); a second run finds nothing.
      *
      * @return int the accounts brought over
      */
-    public function secureFlaggedAccounts(IapRepository $repo): int
+    public function secureAccountsFromEarlierVersions(IapRepository $repo): int
     {
+        $brought = 0;
         $flagged = Capsule::table('mod_vpnhood_iap_users')
             ->where('requires_email_verification', 1)
             ->get(['id', 'client_id']);
@@ -184,9 +213,17 @@ class AccountService
             }
             Capsule::table('mod_vpnhood_iap_users')->where('id', (int) $row->id)
                 ->update(['requires_email_verification' => 0, 'updated_at' => date('Y-m-d H:i:s')]);
+            $brought++;
         }
 
-        return count($flagged);
+        foreach ($repo->clientsVouchedForUnconfirmedOwners() as $row) {
+            $owner = User::find($row['login_id']);
+            if ($owner !== null && $this->secureLogin($repo, $owner, $row['client_id'])) {
+                $brought++;
+            }
+        }
+
+        return $brought;
     }
 
     /**

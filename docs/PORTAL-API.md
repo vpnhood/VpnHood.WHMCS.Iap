@@ -142,10 +142,10 @@ two. Three rules govern this form:
   account (matched by its `whmcs` identity, by a client the login owns, or by a
   WHMCS-verified email), or the WHMCS client itself for a pure web customer, whose
   app-side record is then created already bound to that client. A login that owns no
-  client and matches nothing is refused (`no_account`), and so is a login that has not
-  confirmed its address, or whose way in leads to an account whose owner has not: an
-  address registered on the website by someone else must never open an app account by
-  its password.
+  client and matches nothing is refused (`no_account`), and so is a way in to an account
+  a Google or Apple sign-in already joined while its owner has not confirmed the address:
+  a password set by whoever registered someone else's address must never reach that
+  person's app account. Any other login signs in to its own account, confirmed or not.
 
 - **It cannot be used to scan emails.** An unknown email, a wrong password and an
   account that never set one (store-created accounts never do) are ONE answer:
@@ -255,14 +255,15 @@ nothing. That proof also stands for the portal's own confirmation. Where a purch
 provider sign-in joins a customer account that existed *before* it, the account is the
 one whose owner signs in to the portal with the proven address; if that owner never
 confirmed it, the portal first gives them a new password nobody knows, ends their
-sessions, removes their second factor and security question, and marks the address
-confirmed. Someone who pre-registered another person's address is out, and the
-mailbox's owner enters the portal's website through its password reset. The same
-happens later to an account joined before, once a Google or Apple sign-in of that
-address signs in or buys on it; a portal password proves the login, not the mailbox,
-so a password-form session never does this. An account whose contact address matches
-while its owner signs in with another one is never joined. None of it is reported by
-this API or delays the purchase.
+sessions, removes their second factor and security question, cancels the pending
+invitations to that account, and marks the address confirmed. Someone who
+pre-registered another person's address is out, and the mailbox's owner enters the
+portal's website through its password reset. The same happens later to an account
+joined before, once a Google or Apple sign-in of that address signs in or buys on it;
+a portal password proves the login, not the mailbox, so a password-form session never
+does this. An account whose contact address matches while its owner signs in with
+another one is never joined. None of it is reported by this API or delays the
+purchase.
 
 **A paid purchase is never refused for being a second one.** Prevention happens in the
 app, before the store's payment sheet opens: checkout is not offered to an account the
@@ -305,7 +306,7 @@ keep the money for.
 | `unknown_app` | 403 | The package name is not registered on this portal |
 | `provider_email_unverified` | 403 | Google/Apple has not verified the signed-in email |
 | `purchase_account_mismatch` | 403 | The purchase belongs to a different account |
-| `no_account` | 403 | Password sign-in: this login has no app account of its own here, or it, or the owner of the account it reaches, has not confirmed its address |
+| `no_account` | 403 | Password sign-in: this login has no app account of its own here, or the account it reaches was joined by a Google or Apple sign-in while its owner has not confirmed the address |
 | `account_ambiguous` | 403 | Password sign-in: more than one app account belongs to this login; support merges them |
 | `unsupported_provider` | 400 | Sign-in provider is not `google` or `apple` |
 | `unknown_store` | 400 | Store is not one this API knows |

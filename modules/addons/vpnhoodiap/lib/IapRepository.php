@@ -708,10 +708,11 @@ class IapRepository
      * must refuse rather than guess or create a further account on that client.
      *
      * @param array<int,int> $ownedClientIds
+     * @param ?callable $vet called with the account found, before it is joined or recorded; it refuses by throwing
      * @return ?array the account, or null when nothing matches
      * @throws \RuntimeException when several accounts sit on this login's own clients
      */
-    public function findUserForWhmcsSignIn(string $subject, array $ownedClientIds, string $email, bool $emailVerified, ?string $displayName): ?array
+    public function findUserForWhmcsSignIn(string $subject, array $ownedClientIds, string $email, bool $emailVerified, ?string $displayName, ?callable $vet = null): ?array
     {
         $now = date('Y-m-d H:i:s');
         $email = self::normalizeEmail($email);
@@ -728,6 +729,9 @@ class IapRepository
             if ($user === null) {
                 throw new \RuntimeException("Identity #{$identity->id} points at a missing user row.");
             }
+            if ($vet !== null) {
+                $vet($user);
+            }
             if ((string) $identity->email !== $email) {
                 Capsule::table('mod_vpnhood_iap_identities')
                     ->where('id', $identity->id)
@@ -743,6 +747,9 @@ class IapRepository
                 ->get();
             if (count($rows) === 1) {
                 $user = (array) $rows->first();
+                if ($vet !== null) {
+                    $vet($user);
+                }
                 $this->linkIdentity((int) $user['id'], $provider, $subject, $email, $now);
                 $this->notifyNewSignInMethod($user, $provider);
                 return $this->recordSignIn($user, $provider, $subject, $email, $emailVerified, $displayName, $now);
@@ -760,6 +767,9 @@ class IapRepository
             $candidates = $this->findUsersByIdentityEmail($email);
             if (count($candidates) === 1) {
                 $user = $candidates[0];
+                if ($vet !== null) {
+                    $vet($user);
+                }
                 $this->linkIdentity((int) $user['id'], $provider, $subject, $email, $now);
                 $this->notifyNewSignInMethod($user, $provider);
                 return $this->recordSignIn($user, $provider, $subject, $email, $emailVerified, $displayName, $now);
@@ -938,6 +948,39 @@ class IapRepository
             'client_id'  => $clientId,
             'updated_at' => date('Y-m-d H:i:s'),
         ]);
+    }
+
+    /** Whether a Google or Apple sign-in is among the account's sign-in methods. */
+    public function hasProviderSignIn(int $userId): bool
+    {
+        return Capsule::table('mod_vpnhood_iap_identities')
+            ->where('user_id', $userId)
+            ->where('provider', '!=', 'whmcs')
+            ->exists();
+    }
+
+    /**
+     * The clients whose owner login never confirmed its address while an app account bound to the
+     * client has a Google or Apple sign-in reporting that address: what attaching before 1.8.24
+     * left unsecured (AccountService::secureAccountsFromEarlierVersions).
+     *
+     * @return array<int, array{client_id: int, login_id: int}>
+     */
+    public function clientsVouchedForUnconfirmedOwners(): array
+    {
+        return Capsule::table('mod_vpnhood_iap_users as u')
+            ->join('tblusers_clients as uc', function ($join) {
+                $join->on('uc.client_id', '=', 'u.client_id')->where('uc.owner', '=', 1);
+            })
+            ->join('tblusers as w', 'w.id', '=', 'uc.auth_user_id')
+            ->join('mod_vpnhood_iap_identities as i', 'i.user_id', '=', 'u.id')
+            ->where('i.provider', '!=', 'whmcs')
+            ->whereNull('w.email_verified_at')
+            ->whereRaw('LOWER(i.email) = LOWER(w.email)')
+            ->distinct()
+            ->get(['u.client_id', 'w.id as login_id'])
+            ->map(fn ($row) => ['client_id' => (int) $row->client_id, 'login_id' => (int) $row->login_id])
+            ->all();
     }
 
     /** Whether one of the account's Google or Apple sign-ins currently reports this address: its provider vouched for it. */

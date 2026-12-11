@@ -151,10 +151,9 @@ class PasswordSignInService
      *      pre-existing account, this row is only its handle here;
      *   5. nothing exists → refused. No fresh empty account, ever.
      *
-     * Only a login that has confirmed its address gets this far, and only into an account
-     * whose client's owner login has confirmed its own: a login registered with someone
-     * else's address must never reach an app account by its password (the address's real
-     * owner signs in with Google or Apple, whose proof secures that login).
+     * The one account it never opens is one a Google or Apple sign-in already joined while
+     * its client's owner login has not confirmed its address (refuseUnsecuredOwner), checked
+     * before anything is joined.
      *
      * @return array the mod_vpnhood_iap_users row
      * @throws ApiException 403 no_account / account_ambiguous
@@ -164,17 +163,14 @@ class PasswordSignInService
         $subject = (string) $whmcsUser->id;
         $email = (string) $whmcsUser->email;
         $emailVerified = $whmcsUser->getAttribute('email_verified_at') !== null;
-        if (!$emailVerified) {
-            throw new ApiException('This login has not confirmed its email address: confirm it on the website, '
-                . 'or sign in with Google or Apple.', 403, 'no_account');
-        }
         $displayName = trim(trim((string) $whmcsUser->getAttribute('first_name')) . ' '
             . trim((string) $whmcsUser->getAttribute('last_name')));
         $displayName = $displayName === '' ? null : $displayName;
         $ownedClientIds = array_map('intval', $whmcsUser->ownedClients()->pluck('id')->all());
 
         try {
-            $user = $this->repo->findUserForWhmcsSignIn($subject, $ownedClientIds, $email, $emailVerified, $displayName);
+            $user = $this->repo->findUserForWhmcsSignIn($subject, $ownedClientIds, $email, $emailVerified, $displayName,
+                fn (array $account) => $this->refuseUnsecuredOwner($account, $account['client_id']));
         } catch (\RuntimeException $e) {
             // several module accounts on this login's own clients: guessing would
             // hand one person's codes to another; merging is a human decision
@@ -192,18 +188,33 @@ class PasswordSignInService
                 $ownedClientIds[0]);
         } elseif ($user['client_id'] === null && $ownedClientIds !== []) {
             // the password proved ownership — a certain link, unlike the email guess
+            $this->refuseUnsecuredOwner($user, $ownedClientIds[0]);
             $this->repo->linkUserClient((int) $user['id'], $ownedClientIds[0]);
             $user['client_id'] = $ownedClientIds[0];
         }
-
-        // an account joined through someone else's client: that client's owner must have confirmed too
-        if ($user['client_id'] !== null) {
-            $owner = $this->repo->clientOwnerUser((int) $user['client_id']);
-            if ($owner === null || $owner->getAttribute('email_verified_at') === null) {
-                throw new ApiException('This account\'s owner has not confirmed their email address.', 403, 'no_account');
-            }
-        }
         return $user;
+    }
+
+    /**
+     * The account the password form never opens: one a Google or Apple sign-in already joined
+     * while the owner login of its client has not confirmed its address. That login may have
+     * been registered by someone who does not own the mailbox, and the provider's proof secures
+     * it at the account's next such sign-in or purchase (AccountService::attachIdentity, and
+     * the upgrade command for accounts joined before); until then its password must not reach
+     * the account. Any other login signs in to its own account, confirmed or not.
+     *
+     * @throws ApiException 403 no_account
+     */
+    private function refuseUnsecuredOwner(array $account, int|string|null $clientId): void
+    {
+        if ($clientId === null || !$this->repo->hasProviderSignIn((int) $account['id'])) {
+            return;
+        }
+        $owner = $this->repo->clientOwnerUser((int) $clientId);
+        if ($owner === null || $owner->getAttribute('email_verified_at') === null) {
+            throw new ApiException('This account\'s owner has not confirmed their email address: sign in with Google '
+                . 'or Apple, or confirm the address on the website.', 403, 'no_account');
+        }
     }
 
     // ---------------------------------------------------------------- 2FA --

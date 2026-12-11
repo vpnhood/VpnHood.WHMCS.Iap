@@ -10,9 +10,8 @@
  *     code, same message), and the cooldown fires for correct passwords and
  *     nonexistent addresses alike — then ends by itself, never extended by
  *     hammering;
- *   - the squatting guard: a login that never confirmed its address signs in to
- *     nothing — not an existing app account with that address, not even its own
- *     client's handle (identity-attach.test.php covers the rest of that rule);
+ *   - the squatting guard: an unverified WHMCS email never joins an existing
+ *     app account — it gets its own client-bound handle instead;
  *   - the second factor: TOTP verified through WHMCS's machinery (their replay
  *     guard included), backup code on the same step, rotation on use, and the
  *     challenge token dies by use, by attempts and by package mismatch.
@@ -150,10 +149,7 @@ try {
     $pwClientId = makeClient($pwEmail, $pwPassword);
     $mfaClientId = makeClient($mfaEmail, $mfaPassword);
     $clientIds = [$pwClientId, $mfaClientId];
-    // web customers who confirmed their address: the only logins the password form signs in
-    User::where('email', $pwEmail)->first()->setEmailVerificationCompleted();
-    User::where('email', $mfaEmail)->first()->setEmailVerificationCompleted();
-    ok("fixture clients #$pwClientId (plain) and #$mfaClientId (mfa) created, their addresses confirmed");
+    ok("fixture clients #$pwClientId (plain) and #$mfaClientId (mfa) created");
 
     // ------------------------------------------------- happy path, no 2FA
     $outcome = $service->signInWithPassword($pwEmail, $pwPassword, 'com.vpnhood.test');
@@ -273,37 +269,28 @@ try {
         ok('premise holds: the squatted WHMCS email is unverified');
     }
     $squatOutcome = $service->signInWithPassword($squatEmail, $squatPassword, 'com.vpnhood.test');
-    try {
-        $service->signInToModuleAccount($squatOutcome['whmcsUser']);
-        bad('SQUATTING: a login that never confirmed its address was signed in');
-    } catch (ApiException $e) {
-        ($e->getHttpStatus() === 403 && $e->getErrorCode() === 'no_account')
-            ? ok('a login that never confirmed its address signs in to nothing (squatting guard, 403 no_account)')
-            : bad('unconfirmed login → ' . $e->getHttpStatus() . ' ' . $e->getErrorCode());
-    }
-    (!Capsule::table('mod_vpnhood_iap_identities')->where('provider', 'whmcs')->where('provider_subject', (string) $squatWhmcsUser->id)->exists()
-        && !Capsule::table('mod_vpnhood_iap_users')->where('client_id', $squatClientId)->exists()
-        && $repo->getUser((int) $googleUser['id'])['client_id'] === null)
-        ? ok('…and nothing was made or joined for it: no handle, and the Google account is untouched')
-        : bad('the refused sign-in still made or joined something');
+    $squatUser = $service->signInToModuleAccount($squatOutcome['whmcsUser']);
+    ((int) $squatUser['id'] !== (int) $googleUser['id'])
+        ? ok('an UNVERIFIED WHMCS email never joins the existing app account (squatting guard)')
+        : bad('SQUATTING: the password sign-in opened the Google account');
+    ((int) $squatUser['client_id'] === $squatClientId)
+        ? ok('the squatter-shaped login got its own client-bound handle instead')
+        : bad('squat handle bound wrongly: ' . json_encode($squatUser['client_id']));
 
     // ------------------------------------------------- ambiguity refuses
-    // the login confirmed now: what is left is several accounts on its own client
-    $squatWhmcsUser->setEmailVerificationCompleted();
-    $squatWhmcsUser = User::find($squatWhmcsUser->id);
-    $extraIds = [];
-    foreach (['one', 'two'] as $extra) {
-        $extraIds[] = (int) Capsule::table('mod_vpnhood_iap_users')->insertGetId([
-            'provider'             => 'google',
-            'provider_subject'     => "extra-$extra-$marker",
-            'email'                => "extra-$extra-$marker@vpnhood.test",
-            'email_verified_claim' => 1,
-            'client_id'            => $squatClientId,
-            'external_uid'         => IapRepository::uuidV4(),
-            'created_at'           => date('Y-m-d H:i:s'),
-            'updated_at'           => date('Y-m-d H:i:s'),
-        ]);
-    }
+    Capsule::table('mod_vpnhood_iap_identities')
+        ->where('provider', 'whmcs')->where('provider_subject', (string) $squatWhmcsUser->id)
+        ->delete();
+    $extraId = (int) Capsule::table('mod_vpnhood_iap_users')->insertGetId([
+        'provider'             => 'google',
+        'provider_subject'     => "extra-$marker",
+        'email'                => "extra-$marker@vpnhood.test",
+        'email_verified_claim' => 1,
+        'client_id'            => $squatClientId,
+        'external_uid'         => sprintf('%s-0000-4000-8000-000000000001', substr(md5($marker), 0, 8)),
+        'created_at'           => date('Y-m-d H:i:s'),
+        'updated_at'           => date('Y-m-d H:i:s'),
+    ]);
     try {
         $service->signInToModuleAccount($squatWhmcsUser);
         bad('two app accounts on the same owned client did not refuse');
@@ -312,7 +299,7 @@ try {
             ? ok('several app accounts on the login\'s own client → 403 account_ambiguous, no guessing')
             : bad('ambiguity → ' . $e->getHttpStatus() . ' ' . $e->getErrorCode());
     }
-    Capsule::table('mod_vpnhood_iap_users')->whereIn('id', $extraIds)->delete();
+    Capsule::table('mod_vpnhood_iap_users')->where('id', $extraId)->delete();
 
     // ------------------------------------------------- second factor (TOTP)
     $mfaUser = User::where('email', $mfaEmail)->first();
