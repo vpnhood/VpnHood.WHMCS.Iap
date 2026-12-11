@@ -529,7 +529,8 @@ either: the codes are forfeited with the account, and the order email that deliv
 a code, or a copy from the client area, is the way back. The
 same deletion is available on the web at
 `index.php?m=vpnhoodiap&action=delete-account`, so it works without the app
-installed (Play policy); the client area links it as *Delete my account* from the
+installed (Play policy), once the account's owner has confirmed their address where the
+addon holds the account (a client that existed before a store purchase attached to it); the client area links it as *Delete my account* from the
 account menu and the account settings' sidebar — and that page carries the reseller warning the app is not
 given: a bulk order's CSV is served by the client area, so it can never be downloaded
 again once the account is gone. It takes the app accounts bound to the client with it,

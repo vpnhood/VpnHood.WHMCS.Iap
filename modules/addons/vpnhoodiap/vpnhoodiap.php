@@ -659,8 +659,8 @@ function vpnhoodiap_assertCsrf(): void
  * Play requires), and the codes page (`action=codes` — the ONLY picker in the
  * whole product, lifecycle §8/§9: a build that cannot take a typed code has no
  * in-app way to change codes, so naming and importing live here, next to the
- * invoices). All pass the verify-gate hook, which allows every `m=vpnhoodiap`
- * page.
+ * invoices). The verify-gate hook lets a held account reach the first alone: the
+ * codes and deletion pages wait for the owner to confirm the address.
  */
 function vpnhoodiap_clientarea(array $vars): array
 {
@@ -794,11 +794,12 @@ function vpnhoodiap_clientareaCodes(): array
 function vpnhoodiap_clientareaVerifyEmail(): array
 {
     require_once __DIR__ . '/lib/Provisioning/AccountService.php';
+    require_once __DIR__ . '/lib/IapRepository.php';
 
+    // the owner's sign-in address is the one to confirm, whatever Account Details says
     $clientId = (int) ($_SESSION['uid'] ?? 0);
-    $email = $clientId > 0
-        ? (string) Capsule::table('tblclients')->where('id', $clientId)->value('email')
-        : '';
+    $owner = $clientId > 0 ? (new \WHMCS\Module\Addon\VpnHoodIap\IapRepository())->clientOwnerUser($clientId) : null;
+    $email = $owner !== null ? (string) $owner->email : '';
     $sent = false;
 
     if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['do'] ?? '') === 'resend' && $email !== '') {

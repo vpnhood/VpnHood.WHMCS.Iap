@@ -965,6 +965,42 @@ class IapRepository
             ->exists();
     }
 
+    /**
+     * The person who answers for the client: the account's owner user
+     * (tblusers_clients.owner), whose own confirmed address opens the gated portal.
+     * Never the account's contact address: Account Details edits tblclients.email
+     * without touching the owner's sign-in address, so a held account must not open
+     * the gate by pointing it at somebody else's confirmed address, and a confirmed
+     * owner must stay confirmed. An account with no owner row (none should exist)
+     * falls back to the user its address names.
+     */
+    public function clientOwnerUser(int $clientId): ?\WHMCS\User\User
+    {
+        if ($clientId <= 0) {
+            return null;
+        }
+
+        $userId = (int) Capsule::table('tblusers_clients')
+            ->where('client_id', $clientId)
+            ->where('owner', 1)
+            ->value('auth_user_id');
+        if ($userId > 0) {
+            return \WHMCS\User\User::find($userId);
+        }
+
+        $email = strtolower(trim((string) Capsule::table('tblclients')->where('id', $clientId)->value('email')));
+
+        return $email !== '' ? \WHMCS\User\User::where('email', $email)->first() : null;
+    }
+
+    /** Whether WHMCS has seen the client's owner confirm their sign-in address. */
+    public function isClientOwnerVerified(int $clientId): bool
+    {
+        $user = $this->clientOwnerUser($clientId);
+
+        return $user !== null && (bool) $user->emailVerified();
+    }
+
     // -- monitors -----------------------------------------------------------
 
     public function recentPurchases(int $limit): array

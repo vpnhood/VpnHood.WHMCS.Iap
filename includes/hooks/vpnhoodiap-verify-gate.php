@@ -35,22 +35,76 @@ use WHMCS\Module\Addon\VpnHoodIap\IapRepository;
 require_once __DIR__ . '/../../modules/addons/vpnhoodiap/lib/IapRepository.php';
 
 /**
- * Pages a gated client may still reach: the gate page itself (which offers the
- * resend), logout, and WHMCS's own verification handler that the mailed link
- * lands on. Everything else redirects to the gate.
+ * Pages a gated client may still reach: logout, a password reset, the gate page
+ * itself (which offers the resend), and WHMCS's own verification handler that the
+ * mailed link lands on. Everything else redirects to the gate: this module's codes
+ * page and its deletion page too, as the person signed in may not be the buyer
+ * (confirming the address, one click away for the real owner, opens both).
+ *
+ * Both exceptions are read from what WHMCS serves, never from text anywhere in the
+ * URL: the gate page is index.php?m=vpnhoodiap itself, with no action or its
+ * verify-email action, and the link is the /user/verify/<token> route in any of
+ * WHMCS's URL styles. Another page that merely carries m=vpnhoodiap or
+ * "/user/verify" in its query string is that page, and stays gated.
  */
-function vpnhoodiap_gateAllowsCurrentPage(string $filename, array $vars): bool
+function vpnhoodiap_gateAllowsCurrentPage(string $filename): bool
 {
-    if (in_array($filename, ['logout', 'verifyemail', 'password-reset'], true)) {
+    if (in_array($filename, ['logout', 'verifyemail', 'password-reset', 'pwreset'], true)) {
         return true;
     }
-    // the addon's own client-area page (index.php?m=vpnhoodiap) is the gate page
-    if (($_GET['m'] ?? '') === 'vpnhoodiap') {
+
+    $route = vpnhoodiap_gateRoute();
+    if ($route === null) {
+        return false;
+    }
+
+    // with a route, index.php serves that route, not the addon m= names
+    $module = $_GET['m'] ?? '';
+    $action = $_REQUEST['action'] ?? '';
+    if ($route === '' && $module === 'vpnhoodiap' && is_string($action) && in_array($action, ['', 'verify-email'], true)) {
         return true;
     }
-    // WHMCS routes the mailed verification link through the user endpoints
-    $path = (string) ($_SERVER['REQUEST_URI'] ?? '');
-    return str_contains($path, '/user/verify') || str_contains($path, 'verifyemail');
+
+    return str_starts_with($route, '/user/verify/');
+}
+
+/**
+ * The route WHMCS's front controller serves for this request: '' for index.php
+ * itself, '/user/verify/<token>' for each of WHMCS's three URL styles
+ * (index.php?rp=/route, index.php/route, /route), or null when another script
+ * serves the request whatever its URL says, or when the request names one route in
+ * its path and another in rp (which one WHMCS serves is not ours to guess).
+ */
+function vpnhoodiap_gateRoute(): ?string
+{
+    if (basename((string) ($_SERVER['SCRIPT_NAME'] ?? '')) !== 'index.php') {
+        return null;
+    }
+
+    $rp = $_GET['rp'] ?? '';
+    if (!is_string($rp)) {
+        return null;
+    }
+    // rp=/ names the root route: a route all the same, never "no route"
+    $rp = $rp === '' ? '' : (rtrim($rp, '/') ?: '/');
+
+    // the path alone, without the site's own folder and the script's name
+    $path = (string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
+    $systemUrl = (string) Capsule::table('tblconfiguration')->where('setting', 'SystemURL')->value('value');
+    $folder = rtrim((string) parse_url($systemUrl, PHP_URL_PATH), '/');
+    if ($folder !== '' && str_starts_with($path, $folder . '/')) {
+        $path = substr($path, strlen($folder));
+    }
+    if (str_starts_with($path, '/index.php')) {
+        $path = substr($path, strlen('/index.php'));
+    }
+    $path = rtrim($path, '/');
+
+    if ($rp !== '' && $path !== '' && $rp !== $path) {
+        return null;
+    }
+
+    return $rp !== '' ? $rp : $path;
 }
 
 add_hook('ClientAreaPage', 1, function (array $vars) {
@@ -60,7 +114,7 @@ add_hook('ClientAreaPage', 1, function (array $vars) {
     }
 
     try {
-        if (vpnhoodiap_gateAllowsCurrentPage((string) ($vars['filename'] ?? ''), $vars)) {
+        if (vpnhoodiap_gateAllowsCurrentPage((string) ($vars['filename'] ?? ''))) {
             return [];
         }
 
@@ -69,11 +123,9 @@ add_hook('ClientAreaPage', 1, function (array $vars) {
             return [];
         }
 
-        // WHMCS's own per-user state is the authority on whether the address is
-        // confirmed; the flag only says this account is subject to the gate.
-        $email = (string) Capsule::table('tblclients')->where('id', $clientId)->value('email');
-        $user = $email !== '' ? \WHMCS\User\User::where('email', $email)->first() : null;
-        if ($user !== null && (bool) $user->emailVerified()) {
+        // WHMCS's own per-user state of the account's owner is the authority on whether
+        // the address is confirmed; the flag only says this account is subject to the gate.
+        if ($repo->isClientOwnerVerified($clientId)) {
             return [];
         }
 

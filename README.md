@@ -134,7 +134,12 @@ Everything extracts at the WHMCS root.
 - The addon activated (until then the public endpoints answer 404).
 - No email-verification setting to turn on. When a store purchase attaches itself to a
   client that already had the email, the addon keeps that one account's client area shut
-  until WHMCS confirms the address; the purchase and its code are never held up.
+  until WHMCS confirms the address of the account's owner user (never the account's
+  contact address, which Account Details can change); the purchase and its code are never
+  held up. While shut, the account reaches only the confirmation page (`index.php?m=vpnhoodiap`
+  itself), logout, a password reset and WHMCS's own verification link, read from what WHMCS
+  serves, never from text in the URL; the codes and deletion pages open once the owner
+  confirms.
 - The bookkeeping gateway `vpnhoodiappay` (*In-App Purchase*): the addon registers it
   itself and keeps it off the order form, so there is nothing to activate.
 - Products for each sellable plan, using `vpnhoodstore` (hub) or `vpnhoodpartner`
