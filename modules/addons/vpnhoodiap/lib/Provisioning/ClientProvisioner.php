@@ -2,6 +2,7 @@
 
 namespace WHMCS\Module\Addon\VpnHoodIap\Provisioning;
 
+use WHMCS\Database\Capsule;
 use WHMCS\Module\Addon\VpnHoodIap\ApiException;
 
 if (!defined('WHMCS') && !defined('VPNHOODIAP_TEST')) {
@@ -89,19 +90,25 @@ class ClientProvisioner
     }
 
     /**
+     * A new client for an address its identity provider proved, owned by the login with
+     * that address: the given one (an existing login that owns no client, secured by the
+     * caller), or a new one WHMCS makes with the client. WHMCS refuses a contact address
+     * another client already uses, which happens when that client's owner login has
+     * another address (so the address proved nothing about it, and it is not attached):
+     * then the new client is made under the buyer's own login with no contact address of
+     * its own, WHMCS's mail to the person going to the login's address.
+     *
      * @param ?string $language the website language of the app the person uses (languageFor), which
      *                          the mail WHMCS sends them follows; null leaves the install's default
      * @return int the new client id
      * @throws ApiException
      */
-    public function createClient(string $email, ?string $displayName, ?string $language): int
+    public function createClient(string $email, ?string $displayName, ?string $language, ?\WHMCS\User\User $owner = null): int
     {
         [$firstName, $lastName] = self::splitName($displayName);
         $client = [
             'firstname'       => $firstName,
             'lastname'        => $lastName,
-            'email'           => $email,
-            'password2'       => bin2hex(random_bytes(16)),
             'country'         => 'US',
             'skipvalidation'  => true,
             'noemail'         => true,
@@ -109,8 +116,21 @@ class ClientProvisioner
         if ($language !== null) {
             $client['language'] = $language;
         }
+        $contactTaken = Capsule::table('tblclients')->whereRaw('LOWER(email) = ?', [strtolower(trim($email))])->exists();
+
         self::$mailboxProvenByIdp = trim($email);
         try {
+            if ($owner === null && $contactTaken) {
+                $owner = $this->createLogin($email, $firstName, $lastName, $language);
+            }
+            if ($owner !== null) {
+                $client['owner_user_id'] = (int) $owner->id;
+            } else {
+                $client['password2'] = bin2hex(random_bytes(16));
+            }
+            if (!$contactTaken) {
+                $client['email'] = $email;
+            }
             $result = localAPI('AddClient', $client);
         } finally {
             self::$mailboxProvenByIdp = null;
@@ -123,7 +143,7 @@ class ClientProvisioner
         // The IdP already proved mailbox ownership (email_verified claim gates
         // sign-in), so mark the WHMCS-side verification complete.
         try {
-            $user = \WHMCS\User\User::where('email', $email)->first();
+            $user = $owner ?? \WHMCS\User\User::whereRaw('LOWER(email) = ?', [strtolower(trim($email))])->first();
             $user?->setEmailVerificationCompleted();
         } catch (\Throwable $e) {
             // tolerated — the fallback below is what makes it safe
@@ -138,6 +158,27 @@ class ClientProvisioner
         }
 
         return $clientId;
+    }
+
+    /** A WHMCS login for the address, with a random password nobody knows: its owner enters by "forgot password". */
+    private function createLogin(string $email, string $firstName, string $lastName, ?string $language): \WHMCS\User\User
+    {
+        $user = [
+            'firstname' => $firstName,
+            'lastname'  => $lastName,
+            'email'     => $email,
+            'password2' => bin2hex(random_bytes(16)),
+        ];
+        if ($language !== null) {
+            $user['language'] = $language;
+        }
+        $result = localAPI('AddUser', $user);
+        $login = ($result['result'] ?? '') === 'success' ? \WHMCS\User\User::find((int) ($result['user_id'] ?? 0)) : null;
+        if ($login === null) {
+            throw new ApiException('Could not create the customer login: ' . ($result['message'] ?? 'unknown error'), 502);
+        }
+
+        return $login;
     }
 
     /**

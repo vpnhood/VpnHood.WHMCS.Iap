@@ -142,7 +142,10 @@ two. Three rules govern this form:
   account (matched by its `whmcs` identity, by a client the login owns, or by a
   WHMCS-verified email), or the WHMCS client itself for a pure web customer, whose
   app-side record is then created already bound to that client. A login that owns no
-  client and matches nothing is refused (`no_account`).
+  client and matches nothing is refused (`no_account`), and so is a login that has not
+  confirmed its address, or whose way in leads to an account whose owner has not: an
+  address registered on the website by someone else must never open an app account by
+  its password.
 
 - **It cannot be used to scan emails.** An unknown email, a wrong password and an
   account that never set one (store-created accounts never do) are ONE answer:
@@ -248,11 +251,18 @@ body, since most HTTP stacks treat every 2xx alike.
 A purchase is never held up for a portal-side email confirmation. The identity provider
 has already proved the mailbox — sign-in is refused otherwise — so asking the customer
 to confirm the same address again before delivering what they just paid for buys
-nothing. Where a purchase attaches to a customer account that existed *before* it, the
-portal closes that account's **web area** until it confirms the address, which keeps
-someone who pre-registered another person's address from reading their account. That is
-a portal-side concern only: this API neither reports it nor gates on it, and the
-subscription works in the app throughout.
+nothing. That proof also stands for the portal's own confirmation. Where a purchase or a
+provider sign-in joins a customer account that existed *before* it, the account is the
+one whose owner signs in to the portal with the proven address; if that owner never
+confirmed it, the portal first gives them a new password nobody knows, ends their
+sessions, removes their second factor and security question, and marks the address
+confirmed. Someone who pre-registered another person's address is out, and the
+mailbox's owner enters the portal's website through its password reset. The same
+happens later to an account joined before, once a Google or Apple sign-in of that
+address signs in or buys on it; a portal password proves the login, not the mailbox,
+so a password-form session never does this. An account whose contact address matches
+while its owner signs in with another one is never joined. None of it is reported by
+this API or delays the purchase.
 
 **A paid purchase is never refused for being a second one.** Prevention happens in the
 app, before the store's payment sheet opens: checkout is not offered to an account the
@@ -295,7 +305,7 @@ keep the money for.
 | `unknown_app` | 403 | The package name is not registered on this portal |
 | `provider_email_unverified` | 403 | Google/Apple has not verified the signed-in email |
 | `purchase_account_mismatch` | 403 | The purchase belongs to a different account |
-| `no_account` | 403 | Password sign-in: this login has no app account of its own here |
+| `no_account` | 403 | Password sign-in: this login has no app account of its own here, or it, or the owner of the account it reaches, has not confirmed its address |
 | `account_ambiguous` | 403 | Password sign-in: more than one app account belongs to this login; support merges them |
 | `unsupported_provider` | 400 | Sign-in provider is not `google` or `apple` |
 | `unknown_store` | 400 | Store is not one this API knows |
@@ -529,8 +539,7 @@ either: the codes are forfeited with the account, and the order email that deliv
 a code, or a copy from the client area, is the way back. The
 same deletion is available on the web at
 `index.php?m=vpnhoodiap&action=delete-account`, so it works without the app
-installed (Play policy), once the account's owner has confirmed their address where the
-addon holds the account (a client that existed before a store purchase attached to it); the client area links it as *Delete my account* from the
+installed (Play policy); the client area links it as *Delete my account* from the
 account menu and the account settings' sidebar — and that page carries the reseller warning the app is not
 given: a bulk order's CSV is served by the client area, so it can never be downloaded
 again once the account is gone. It takes the app accounts bound to the client with it,

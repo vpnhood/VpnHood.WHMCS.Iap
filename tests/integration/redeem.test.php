@@ -2,8 +2,8 @@
 /**
  * redeem.test.php — the whole redemption pipeline inside the real dev WHMCS,
  * with a FAKE store adapter (no Google): binding guard, catalog gate,
- * legacy-purchase adoption (temporary migration), unverified-email parking,
- * happy-path provisioning through a real
+ * legacy-purchase adoption (temporary migration), an unconfirmed owner login
+ * secured by the purchase that joins its account, happy-path provisioning through a real
  * vpnhoodstore product (AddOrder → AddInvoicePayment → AcceptOrder →
  * DeliveryReader), idempotent replay, finalize-after-success, and a Play
  * subscription-center resubscription attributed through the lapsed purchase.
@@ -183,6 +183,15 @@ $linkedUserId = (int) Capsule::table('mod_vpnhood_iap_users')->insertGetId([
     'created_at'           => $now,
     'updated_at'           => $now,
 ]);
+// its Google sign-in, which vouches for the address (section 3 rests on it)
+Capsule::table('mod_vpnhood_iap_identities')->insert([
+    'user_id'          => $linkedUserId,
+    'provider'         => 'google',
+    'provider_subject' => "$marker-linked",
+    'email'            => BUYER_EMAIL,
+    'created_at'       => $now,
+    'updated_at'       => $now,
+]);
 ok("fixtures created (app #$appId, mapping vh_itest/monthly → pid $pid, user #$linkedUserId)");
 
 // -- sellable vs redeemable: a retired SKU keeps mapping, stops being offered --
@@ -244,17 +253,19 @@ try {
         ? ok('unmapped purchase parked with a loud error')
         : bad('unmapped purchase not parked correctly: ' . json_encode($parked));
 
-    // ---- 3. unverified existing email provisions anyway, and gates the client area
-    // The address IS the account, so this cannot be a second user row for the same
-    // email any more: it is this user with its client link detached, which is exactly
-    // the state a first purchase starts from when that address already exists in WHMCS.
-    // The purchase must NOT wait on WHMCS-side verification — the store already proved
-    // the buyer. What waits is the portal, via requires_email_verification.
+    // ---- 3. an existing address whose owner login never confirmed it provisions anyway,
+    // and that login is secured. The address IS the account, so this cannot be a second
+    // user row for the same email any more: it is this user with its client link detached,
+    // which is exactly the state a first purchase starts from when that address already
+    // exists in WHMCS. The purchase must NOT wait on WHMCS-side verification — the store
+    // already proved the buyer, and that proof stands for the login's confirmation
+    // (identity-attach.test.php covers the securing itself).
     Capsule::table('mod_vpnhood_iap_users')->where('id', $linkedUserId)->update(['client_id' => null]);
-    // the buyer fixture's WHMCS user is verified (that is scenario B); force the
-    // unverified state this section is about, and put it back afterwards
-    $buyerVerifiedAt = Capsule::table('tblusers')->where('email', BUYER_EMAIL)->value('email_verified_at');
-    Capsule::table('tblusers')->where('email', BUYER_EMAIL)->update(['email_verified_at' => null]);
+    // the buyer fixture's WHMCS login is confirmed (that is scenario B); force the unconfirmed
+    // state this section is about, and put the login back as it was afterwards (finally, too)
+    $buyerLogin = (array) Capsule::table('tblusers')->where('email', BUYER_EMAIL)
+        ->first(['id', 'password', 'remember_token', 'email_verified_at']);
+    Capsule::table('tblusers')->where('id', $buyerLogin['id'])->update(['email_verified_at' => null]);
     $unverifiedUser = $repo->getUser($linkedUserId);
     $gateRecord = makeRecord(['obfuscatedUid' => $unverifiedUser['external_uid'], 'purchaseKey' => "itest-gate-$marker"]);
     $gateResult = $service->redeem($app, $gateRecord, $unverifiedUser, new FakeStoreAdapter($gateRecord));
@@ -264,10 +275,13 @@ try {
     (is_string($gateResult['accessCode']) && $gateResult['accessCode'] !== '')
         ? ok('access code delivered despite the unconfirmed address')
         : bad('no access code for unverified existing email: ' . json_encode($gateResult));
-    ((int) Capsule::table('mod_vpnhood_iap_users')->where('id', $linkedUserId)
-        ->value('requires_email_verification') === 1)
-        ? ok('client area gated until the address is confirmed')
-        : bad('requires_email_verification was not set');
+    ((int) $repo->getUser($linkedUserId)['client_id'] === (int) $buyer['id'])
+        ? ok('the purchase joined the existing account')
+        : bad('the purchase did not join the existing account');
+    $securedLogin = (array) Capsule::table('tblusers')->where('id', $buyerLogin['id'])->first(['password', 'email_verified_at']);
+    ($securedLogin['email_verified_at'] !== null && $securedLogin['password'] !== $buyerLogin['password'])
+        ? ok('the unconfirmed owner login was secured: a new password, the address confirmed')
+        : bad('the unconfirmed owner login was left as it was');
     $gateOrderId = (int) Capsule::table('mod_vpnhood_iap_purchases')
         ->where('purchase_key', "itest-gate-$marker")->value('whmcs_order_id');
     if ($gateOrderId > 0) {
@@ -339,10 +353,9 @@ try {
     foreach ($retiredServiceIds as $retiredServiceId) {
         localAPI('ModuleTerminate', ['serviceid' => (int) $retiredServiceId]);
     }
-    // re-link and restore the fixture's verified state for the happy path below
-    Capsule::table('tblusers')->where('email', BUYER_EMAIL)->update(['email_verified_at' => $buyerVerifiedAt]);
-    Capsule::table('mod_vpnhood_iap_users')->where('id', $linkedUserId)
-        ->update(['client_id' => (int) $buyer['id'], 'requires_email_verification' => 0]);
+    // re-link, and restore the fixture's login for the happy path below (and later suites)
+    restoreLogin($buyerLogin);
+    Capsule::table('mod_vpnhood_iap_users')->where('id', $linkedUserId)->update(['client_id' => (int) $buyer['id']]);
 
     // ---- 4. happy path: pre-linked user, mapped SKU → real provisioning
     // carries the store's real charge — must land on the row + the invoice text
@@ -752,6 +765,9 @@ try {
     }
 } finally {
     // -- cleanup -------------------------------------------------------------
+    if (isset($buyerLogin)) {
+        restoreLogin($buyerLogin);
+    }
     foreach ($createdOrderIds as $orderId) {
         $serviceId = (int) (one($db, 'SELECT id FROM tblhosting WHERE orderid=?', [$orderId])['id'] ?? 0);
         if ($serviceId > 0) {
@@ -762,6 +778,7 @@ try {
     }
     Capsule::table('mod_vpnhood_iap_purchases')->where('purchase_key', 'like', "itest-%$marker%")->delete();
     Capsule::table('mod_vpnhood_iap_purchases')->where('app_id', $appId)->delete();
+    Capsule::table('mod_vpnhood_iap_identities')->where('provider_subject', 'like', "$marker%")->delete();
     Capsule::table('mod_vpnhood_iap_users')->where('provider_subject', 'like', "$marker%")->delete();
     if ($erasedUserIds !== []) {
         Capsule::table('mod_vpnhood_iap_deletions')->whereIn('user_id', $erasedUserIds)->delete();
@@ -780,6 +797,16 @@ try {
 }
 
 finish();
+
+/** A fixture login back as it was: its password, remember-me token and confirmation. */
+function restoreLogin(array $login): void
+{
+    Capsule::table('tblusers')->where('id', $login['id'])->update([
+        'password'          => $login['password'],
+        'remember_token'    => $login['remember_token'],
+        'email_verified_at' => $login['email_verified_at'],
+    ]);
+}
 
 /** WHMCS-side assertions for the happy path; collects the order id for cleanup. */
 function assertRowChecks(PDO $db, PurchaseRecord $happy, array $buyer, array &$createdOrderIds): void

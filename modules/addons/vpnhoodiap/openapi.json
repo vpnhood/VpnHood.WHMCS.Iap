@@ -113,7 +113,7 @@
         ],
         "operationId": "createSession",
         "summary": "Sign in",
-        "description": "Exchanges an identity provider's id token for a portal session token.\n\nThe id token is verified against the provider's published keys, and its audience must be one of the OAuth client ids registered for this app. The provider must state that the email is verified — the portal matches accounts by email, so an unproven mailbox is refused outright.\n\nIf a customer account with that email already exists, the session is linked to it; a new address stays unlinked until its first purchase creates the account. Nothing here waits on a second, portal-side confirmation of the address: the provider already proved it. Where a purchase attaches to a customer account that existed beforehand, the portal's own web area stays closed for that account until it confirms the address — a purely portal-side concern that this API neither reports nor gates on.",
+        "description": "Exchanges an identity provider's id token for a portal session token.\n\nThe id token is verified against the provider's published keys, and its audience must be one of the OAuth client ids registered for this app. The provider must state that the email is verified — the portal matches accounts by email, so an unproven mailbox is refused outright.\n\nIf a customer account with that email already exists, the session is linked to it: the account whose owner signs in to the portal with that address. If that owner never confirmed the address, the portal first replaces their password, ends their sessions and marks the address confirmed, since the provider proved it; whoever owns the mailbox enters the portal's website through its password reset. A new address stays unlinked until its first purchase creates the account. Nothing here waits on a second, portal-side confirmation of the address.",
         "security": [],
         "requestBody": {
           "required": true,
@@ -205,7 +205,7 @@
             }
           },
           "403": {
-            "description": "The package name is not a registered app (`unknown_app`); the provider has not verified the email (`provider_email_unverified`); the password form's login has no account here and owns no client (`no_account` — the password grant never creates an account), or several app accounts sit on its clients (`account_ambiguous` — support merges them).",
+            "description": "The package name is not a registered app (`unknown_app`); the provider has not verified the email (`provider_email_unverified`); the password form's login has no account here and owns no client, or it or the owner of the account it reaches has not confirmed its address (`no_account` — the password grant never creates an account), or several app accounts sit on its clients (`account_ambiguous` — support merges them).",
             "content": {
               "application/problem+json": {
                 "schema": {

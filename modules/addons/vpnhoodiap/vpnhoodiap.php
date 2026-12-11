@@ -141,9 +141,9 @@ function vpnhoodiap_activate(): array
                 $table->string('email');
                 $table->string('display_name')->nullable(); // latest name the IdP presented; synced onto the client
                 $table->boolean('email_verified_claim')->default(false);
-                // set when a purchase attached to a pre-existing WHMCS client whose
-                // address WHMCS had not confirmed: the client area stays shut for that
-                // account until it does. Never gates the purchase itself.
+                // set by 1.8.23 and older when a purchase attached to a WHMCS client whose
+                // owner had not confirmed the address; nothing sets it now, and
+                // AccountService::secureFlaggedAccounts brings such accounts over (README)
                 $table->boolean('requires_email_verification')->default(false);
                 $table->integer('client_id')->unsigned()->nullable()->index();
                 $table->string('external_uid', 36)->unique(); // UUID: GooglePlay obfuscatedAccountId AND Apple appAccountToken
@@ -654,67 +654,19 @@ function vpnhoodiap_assertCsrf(): void
 }
 
 /**
- * Client area output — three pages: the email-confirmation gate (default), the
- * account-deletion page (`action=delete-account`, the web deletion path Google
- * Play requires), and the codes page (`action=codes` — the ONLY picker in the
- * whole product, lifecycle §8/§9: a build that cannot take a typed code has no
- * in-app way to change codes, so naming and importing live here, next to the
- * invoices). The verify-gate hook lets a held account reach the first alone: the
- * codes and deletion pages wait for the owner to confirm the address.
+ * Client area output — two pages: the codes page (the default, and `action=codes` —
+ * the ONLY picker in the whole product, lifecycle §8/§9: a build that cannot take a
+ * typed code has no in-app way to change codes, so naming and importing live here,
+ * next to the invoices), and the account-deletion page (`action=delete-account`, the
+ * web deletion path Google Play requires).
  */
 function vpnhoodiap_clientarea(array $vars): array
 {
     $action = (string) ($_REQUEST['action'] ?? '');
 
-    // a held account's codes and deletion wait for its owner to confirm the address, whatever let the
-    // request reach this far: checked before any action is taken
-    if ($action !== '' && $action !== 'verify-email' && vpnhoodiap_clientareaHeld()) {
-        return vpnhoodiap_clientareaVerifyEmail();
-    }
-
-    if ($action === 'delete-account') {
-        return vpnhoodiap_clientareaDeleteAccount();
-    }
-    return $action === 'codes'
-        ? vpnhoodiap_clientareaCodes()
-        : vpnhoodiap_clientareaVerifyEmail();
-}
-
-/** Whether the signed-in client's account is held until its owner confirms the address. */
-function vpnhoodiap_clientareaHeld(): bool
-{
-    require_once __DIR__ . '/lib/IapRepository.php';
-
-    $clientId = (int) ($_SESSION['uid'] ?? 0);
-    if ($clientId <= 0) {
-        return false;
-    }
-
-    $repo = new \WHMCS\Module\Addon\VpnHoodIap\IapRepository();
-
-    return $repo->clientRequiresEmailVerification($clientId) && !$repo->isClientOwnerVerified($clientId);
-}
-
-/** The activity log line each sent link leaves: one every five minutes per client and five a day, counted from it. */
-function vpnhoodiap_resendLogLine(): string
-{
-    return 'VpnHood! IAP: a fresh confirmation link was sent to the account owner';
-}
-
-/** Why the page can't send a fresh link now, or '' when it can: 'recent' (within five minutes), 'daily' (five sent). */
-function vpnhoodiap_resendRefusal(int $clientId): string
-{
-    $sentSince = fn (int $seconds): int => Capsule::table('tblactivitylog')
-        ->where('userid', $clientId)
-        ->where('description', vpnhoodiap_resendLogLine())
-        ->where('date', '>=', date('Y-m-d H:i:s', time() - $seconds))
-        ->count();
-
-    if ($sentSince(300) > 0) {
-        return 'recent';
-    }
-
-    return $sentSince(86400) >= 5 ? 'daily' : '';
+    return $action === 'delete-account'
+        ? vpnhoodiap_clientareaDeleteAccount()
+        : vpnhoodiap_clientareaCodes();
 }
 
 /**
@@ -823,53 +775,6 @@ function vpnhoodiap_clientareaCodes(): array
             'notice' => $notice,
             'csrf'   => $_SESSION['vpnhoodiap_ca_csrf'],
             'codes'  => $codes,
-        ],
-    ];
-}
-
-/**
- * The email-confirmation gate. A purchase that attached itself to a WHMCS client
- * which already existed leaves that account's portal shut until WHMCS confirms the
- * address (see the verify-gate hook); this is the page it is sent to. It exists to
- * be escapable: WHMCS's verification link lives 60 minutes, so the one action here
- * is to send a fresh one. Nothing about the purchase is gated — the subscription is
- * already live in the app while this page is showing.
- */
-function vpnhoodiap_clientareaVerifyEmail(): array
-{
-    require_once __DIR__ . '/lib/Provisioning/AccountService.php';
-    require_once __DIR__ . '/lib/IapRepository.php';
-
-    // the owner's sign-in address is the one to confirm, whatever Account Details says
-    $clientId = (int) ($_SESSION['uid'] ?? 0);
-    $owner = $clientId > 0 ? (new \WHMCS\Module\Addon\VpnHoodIap\IapRepository())->clientOwnerUser($clientId) : null;
-    $email = $owner !== null ? (string) $owner->email : '';
-    $sent = false;
-    $refused = '';
-
-    if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['do'] ?? '') === 'resend' && $email !== '') {
-        $refused = vpnhoodiap_resendRefusal($clientId);
-        if ($refused === '') {
-            $sent = (new \WHMCS\Module\Addon\VpnHoodIap\Provisioning\AccountService())
-                ->sendVerificationEmail($email);
-            if ($sent) {
-                logActivity(vpnhoodiap_resendLogLine(), $clientId);
-            }
-        } else {
-            logModuleCall('vpnhoodiap', 'resendRefused', (string) $clientId, $refused, '');
-        }
-    }
-
-    return [
-        'pagetitle'    => 'Confirm your email address',
-        'breadcrumb'   => ['index.php?m=vpnhoodiap' => 'Confirm your email address'],
-        'templatefile' => 'verify-email',
-        'requirelogin' => true,
-        'vars'         => [
-            'email'    => $email,
-            'resent'   => $sent,
-            'refused'  => $refused,
-            'attempted' => $_SERVER['REQUEST_METHOD'] === 'POST',
         ],
     ];
 }

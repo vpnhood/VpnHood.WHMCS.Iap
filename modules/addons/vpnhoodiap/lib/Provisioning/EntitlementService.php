@@ -223,25 +223,16 @@ class EntitlementService
                     . ' which already holds an active store subscription — the account now holds two.');
             }
 
-            $clientId = $user['client_id'] !== null ? (int) $user['client_id'] : null;
+            // the client of the login with this address, that login secured if it never confirmed the address
+            // (AccountService::attachIdentity); else a new client, owned by that login when it owns none (secured
+            // the same way), or by a new one
+            $accounts = new AccountService();
             $clients = new ClientProvisioner();
+            $clientId = $accounts->attachIdentity($this->repo, $user, (string) $user['email']);
             if ($clientId === null) {
-                $resolution = (new AccountService())->resolveClientForEmail((string) $user['email']);
-                $clientId = $resolution['clientId']
-                    ?? $clients->createClient((string) $user['email'], $user['display_name'] ?? null, $clientLanguage);
+                $clientId = $clients->createClient((string) $user['email'], $user['display_name'] ?? null,
+                    $clientLanguage, $accounts->loginForNewClient($this->repo, $user, (string) $user['email']));
                 $this->repo->linkUserClient((int) $user['id'], $clientId);
-
-                // A client that already existed was not born from a proven mailbox the
-                // way createClient's is, so the purchase attaches to it but the client
-                // area stays shut for that account until WHMCS confirms the address.
-                // The purchase itself is never held up — the access code ships regardless.
-                if ($resolution['clientId'] !== null) {
-                    $accounts = new AccountService();
-                    if (!$accounts->isEmailVerified((string) $user['email'])) {
-                        $this->repo->requireEmailVerification((int) $user['id']);
-                        $accounts->sendVerificationEmail((string) $user['email']);
-                    }
-                }
             }
             // keep the client in step with the account's latest known name; the app's language if it has none
             $clients->syncClient($clientId, $user['display_name'] ?? null, $clientLanguage);

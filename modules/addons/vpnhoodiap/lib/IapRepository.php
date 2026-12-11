@@ -940,39 +940,37 @@ class IapRepository
         ]);
     }
 
-    /**
-     * Mark this account's client area as closed until WHMCS confirms the email.
-     * Set when a purchase attaches to a WHMCS client that already existed — the
-     * store proved the buyer, but nothing yet proves the pre-existing client
-     * record is the same person. The flag alone decides nothing: the gate hook
-     * also re-reads WHMCS's own verification state, so confirming the address
-     * opens the client area whether or not the flag is ever cleared.
-     */
-    public function requireEmailVerification(int $userId): void
+    /** Whether one of the account's Google or Apple sign-ins currently reports this address: its provider vouched for it. */
+    public function providerReportsAddress(int $userId, string $email): bool
     {
-        Capsule::table('mod_vpnhood_iap_users')->where('id', $userId)->update([
-            'requires_email_verification' => 1,
-            'updated_at'                  => date('Y-m-d H:i:s'),
-        ]);
-    }
-
-    /** The gated accounts for a WHMCS client, if any. Used by the client-area gate hook. */
-    public function clientRequiresEmailVerification(int $clientId): bool
-    {
-        return Capsule::table('mod_vpnhood_iap_users')
-            ->where('client_id', $clientId)
-            ->where('requires_email_verification', 1)
+        return Capsule::table('mod_vpnhood_iap_identities')
+            ->where('user_id', $userId)
+            ->where('provider', '!=', 'whmcs')
+            ->where('email', self::normalizeEmail($email))
             ->exists();
     }
 
     /**
+     * End the app sessions of every account the given WHMCS login signs into with its
+     * password (its 'whmcs' identity): used when that login is secured, so a session it
+     * opened before then is not left holding the account.
+     */
+    public function endAppSessionsOfWhmcsLogin(int $whmcsUserId): void
+    {
+        $userIds = Capsule::table('mod_vpnhood_iap_identities')
+            ->where('provider', 'whmcs')
+            ->where('provider_subject', (string) $whmcsUserId)
+            ->pluck('user_id')->all();
+        if ($userIds !== []) {
+            Capsule::table('mod_vpnhood_iap_sessions')->whereIn('user_id', $userIds)->delete();
+        }
+    }
+
+    /**
      * The person who answers for the client: the account's owner user
-     * (tblusers_clients.owner), whose own confirmed address opens the gated portal.
-     * Never the account's contact address: Account Details edits tblclients.email
-     * without touching the owner's sign-in address, so a held account must not open
-     * the gate by pointing it at somebody else's confirmed address, and a confirmed
-     * owner must stay confirmed. An account with no owner row (none should exist)
-     * falls back to the user its address names.
+     * (tblusers_clients.owner), never the account's contact address, which Account
+     * Details can change. An account with no owner row (none should exist) falls back
+     * to the user its address names.
      */
     public function clientOwnerUser(int $clientId): ?\WHMCS\User\User
     {
@@ -991,14 +989,6 @@ class IapRepository
         $email = strtolower(trim((string) Capsule::table('tblclients')->where('id', $clientId)->value('email')));
 
         return $email !== '' ? \WHMCS\User\User::where('email', $email)->first() : null;
-    }
-
-    /** Whether WHMCS has seen the client's owner confirm their sign-in address. */
-    public function isClientOwnerVerified(int $clientId): bool
-    {
-        $user = $this->clientOwnerUser($clientId);
-
-        return $user !== null && (bool) $user->emailVerified();
     }
 
     // -- monitors -----------------------------------------------------------

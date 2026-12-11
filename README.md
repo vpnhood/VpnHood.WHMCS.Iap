@@ -34,7 +34,8 @@ sequenceDiagram
 1. **Sign-in** — the app posts a Google/Apple id token — or the WHMCS client-area
    email + password, with WHMCS two-factor auth honoured — to `POST /auth/sessions`, and
    gets an opaque session token (verified emails only). Signing in creates no WHMCS
-   client: the first purchase creates one, or links the client that already has the email.
+   client: the first purchase creates one, or joins the account of the WHMCS login that
+   already has the address ([below](#accounts-that-already-exist-in-whmcs)).
 2. **Purchase** — the app buys in the store and posts its proof (`POST /billing/purchases`); the
    module re-validates against the store API, then uses **only WHMCS-native machinery**:
    `AddOrder` on the mapped product → `AcceptOrder(autosetup)` → `AddInvoicePayment`
@@ -65,6 +66,45 @@ settings' sidebar, or the addon's **Accounts** tab for a person who asks by emai
 period, and **never touches a store subscription** — Restore Purchases from a new
 account re-attaches it. The full contract and reasoning live in
 [docs/PORTAL-API.md](docs/PORTAL-API.md).
+
+## Accounts that already exist in WHMCS
+
+Google and Apple prove that the person owns the address they sign in with, and the addon
+takes that proof as WHMCS's own email confirmation. When the app joins a WHMCS account
+that already exists (at the first purchase, or at a Google or Apple sign-in), it joins the
+account owned by the WHMCS login whose sign-in address is that address, whatever its
+letter case. An account whose contact address matches while its owner signs in with
+another address is never joined: a purchase makes a new account, owned by a login with the
+buyer's address.
+
+A login that never confirmed its address may have been registered by someone who does not
+own the mailbox. So before the app joins its account, or the next time an account the app
+joined earlier signs in or buys with a Google or Apple sign-in of that address, that login
+gets a new random password nobody knows, its website sessions and remember-me cookies end,
+so do its app sessions, its two-factor authentication and security question are removed,
+and its address reads confirmed. Whoever owns the mailbox then enters the website with
+**Forgot password**, which mails that address. The addon mails nothing about it, and a
+login that confirmed its address is left as it is. A WHMCS password proves the login, not
+the mailbox, so the app's password form never does this.
+
+The app's email-and-password form signs a login into an account only when that login, and
+the owner of the account it reaches, have confirmed their addresses; otherwise it answers
+`no_account`, and the person signs in with Google or Apple or confirms the address on the
+website first.
+
+**Upgrading from 1.8.23 or older.** Those versions closed the client area of an account a
+purchase had joined until its owner confirmed the address; nothing is closed now. Run this
+once in the WHMCS folder after the update: it brings the accounts an older version closed
+to the state above and prints how many there were (usually 0).
+
+```bash
+php -r 'require "init.php"; require "modules/addons/vpnhoodiap/vpnhoodiap.php";
+require "modules/addons/vpnhoodiap/lib/Provisioning/AccountService.php";
+echo (new WHMCS\Module\Addon\VpnHoodIap\Provisioning\AccountService())
+    ->secureFlaggedAccounts(new WHMCS\Module\Addon\VpnHoodIap\IapRepository()), "\n";'
+```
+
+The update leaves `includes/hooks/vpnhoodiap-verify-gate.php` empty; deleting it is fine.
 
 ## Provisioning-agnostic by design
 
@@ -114,7 +154,7 @@ docs/IAP-MONEY.md                   how store sales appear in WHMCS billing
 modules/gateways/vpnhoodiappay.php     bookkeeping gateway (store is the merchant of record)
 includes/hooks/                     WHMCS-level hooks: cron, gateway hiding, product
                                     actions, mail suppression (store invoices + deleted
-                                    clients), verification gate
+                                    clients)
 scripts/set-version.sh              propagate ./VERSION into the module
 scripts/test-dev.sh                 run the test suites against the dev WHMCS
 scripts/watch-dev.sh                live tail of the module pipeline on the dev WHMCS
@@ -132,19 +172,10 @@ Everything extracts at the WHMCS root.
   charge onto a paid invoice and cancels leftover renewal invoices; 9.1's default (*Full
   compliance*) refuses both, so store renewals and account deletions fail.
 - The addon activated (until then the public endpoints answer 404).
-- No email-verification setting to turn on. When a store purchase attaches itself to a
-  client that already had the email, the addon keeps that one account's client area shut
-  until WHMCS confirms the address of the account's owner user (never the account's
-  contact address, which Account Details can change); the purchase and its code are never
-  held up. While shut, the account reaches only the confirmation page (`index.php?m=vpnhoodiap`
-  itself), logout, a password reset and WHMCS's own verification link, read from what WHMCS
-  serves, never from text in the URL; the codes and deletion pages open once the owner
-  confirms. The gate also runs as WHMCS loads its hooks, before a page's own code (the store's
-  product page prints a code for an XMLHttpRequest, dl.php serves invoices, this addon's forms
-  act before any client-area hook), and the client-area dispatcher checks it again before any
-  action. Its resend sends a fresh link at most every five minutes and five a day per client;
-  WHMCS's own banner button, whose route the gate holds, is hidden for a held account while the
-  addon is active.
+- WHMCS's **Email Verification** (General Settings) on, so website customers can confirm
+  their address: the app's email-and-password form signs in only a login that has
+  ([Accounts that already exist in WHMCS](#accounts-that-already-exist-in-whmcs)). Google
+  and Apple sign-ins need nothing more: their proof of the address stands for it.
 - The bookkeeping gateway `vpnhoodiappay` (*In-App Purchase*): the addon registers it
   itself and keeps it off the order form, so there is nothing to activate.
 - Products for each sellable plan, using `vpnhoodstore` (hub) or `vpnhoodpartner`

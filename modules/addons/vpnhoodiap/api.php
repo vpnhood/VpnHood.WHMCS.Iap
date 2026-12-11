@@ -287,17 +287,9 @@ function vpnhoodiap_createSession(IapRepository $repo, array $request): array
     $user = $repo->findOrCreateUser($identityProvider->providerId(), $identity['subject'], $identity['email'], true,
         $identity['name'] ?? null);
 
-    // link an existing WHMCS account by email; new emails stay unlinked until
-    // first purchase creates their client. The IdP already proved the mailbox,
-    // so nothing here waits on a WHMCS-side verification round trip.
-    $clientId = $user['client_id'] !== null ? (int) $user['client_id'] : null;
-    if ($clientId === null) {
-        $resolution = (new AccountService())->resolveClientForEmail($identity['email']);
-        if ($resolution['clientId'] !== null) {
-            $clientId = (int) $resolution['clientId'];
-            $repo->linkUserClient((int) $user['id'], $clientId);
-        }
-    }
+    // the WHMCS account the IdP-proven address signs into, its login secured if it never confirmed the
+    // address (AccountService::attachIdentity); new emails stay unlinked until first purchase creates their client
+    $clientId = (new AccountService())->attachIdentity($repo, $user, $identity['email']);
     $clientLanguage = vpnhoodiap_clientLanguage();
     if ($clientId !== null) {
         // the IdP just gave us fresh data — mirror it onto the WHMCS client
