@@ -83,6 +83,38 @@ class IapRepository
         }
     }
 
+    /**
+     * Runs $work holding the lock of an address, so the requests that attach app accounts to the
+     * WHMCS account behind it (a purchase, a sign-in) decide one at a time. Throws RETRY_LATER when
+     * it is not free within $timeout seconds.
+     */
+    public static function withAddressLock(string $email, callable $work, int $timeout = 30): mixed
+    {
+        $name = 'vpnhoodiap.address.' . sha1(mb_strtolower(trim($email), 'UTF-8'));
+        if ((int) (Capsule::select('SELECT GET_LOCK(?, ?) AS l', [$name, $timeout])[0]->l ?? 0) !== 1) {
+            throw new \RuntimeException('Another request is settling this account: try again later.', self::RETRY_LATER);
+        }
+        try {
+            return $work();
+        } finally {
+            try {
+                Capsule::select('SELECT RELEASE_LOCK(?)', [$name]);
+            } catch (\Throwable) {
+                // the lock ends with the connection anyway
+            }
+        }
+    }
+
+    /**
+     * The one comparison of two addresses: case-blind, otherwise exact. A plus-tag, an accent or
+     * any other difference makes another address; the database's collation, which may fold
+     * accents, only ever narrows the candidates this decides between.
+     */
+    public static function sameAddress(string $a, string $b): bool
+    {
+        return mb_strtolower(trim($a), 'UTF-8') === mb_strtolower(trim($b), 'UTF-8');
+    }
+
     /** Read one addon setting (tbladdonmodules), '' when unset. */
     public function setting(string $name): string
     {
@@ -534,9 +566,21 @@ class IapRepository
      */
     public function findUsersByIdentityEmail(string $email): array
     {
-        $userIds = Capsule::table('mod_vpnhood_iap_identities')
+        $userIds = [];
+        $identities = Capsule::table('mod_vpnhood_iap_identities')
             ->where('email', self::normalizeEmail($email))
-            ->pluck('user_id')->unique()->values()->all();
+            ->get(['user_id', 'provider', 'provider_subject', 'email']);
+        foreach ($identities as $identity) {
+            if (!self::sameAddress((string) $identity->email, $email)) {
+                continue;
+            }
+            if ($identity->provider === 'whmcs'
+                && !$this->passwordSignInHolds((int) $identity->provider_subject, (int) $identity->user_id, $email)) {
+                continue;
+            }
+            $userIds[(int) $identity->user_id] = true;
+        }
+        $userIds = array_keys($userIds);
         if ($userIds === []) {
             return [];
         }
@@ -544,6 +588,23 @@ class IapRepository
             ->whereIn('id', $userIds)
             ->orderBy('id')
             ->get()->map(fn ($row) => (array) $row)->all();
+    }
+
+    /**
+     * A password sign-in speaks for its address only while its WHMCS login still signs in with that
+     * address and owns the account's client: a login that moved to another address, or an account
+     * that is no longer on its client, says nothing more about who owns the mailbox.
+     */
+    private function passwordSignInHolds(int $loginId, int $userId, string $email): bool
+    {
+        $loginEmail = Capsule::table('tblusers')->where('id', $loginId)->value('email');
+        if ($loginEmail === null || !self::sameAddress((string) $loginEmail, $email)) {
+            return false;
+        }
+        $clientId = Capsule::table('mod_vpnhood_iap_users')->where('id', $userId)->value('client_id');
+
+        return $clientId !== null && Capsule::table('tblusers_clients')
+            ->where('auth_user_id', $loginId)->where('client_id', (int) $clientId)->where('owner', 1)->exists();
     }
 
     /**
@@ -964,11 +1025,11 @@ class IapRepository
      * client has a Google or Apple sign-in reporting that address: what attaching before 1.8.24
      * left unsecured (AccountService::secureAccountsFromEarlierVersions).
      *
-     * @return array<int, array{client_id: int, login_id: int}>
+     * @return array<int, array{client_id: int, login_id: int, user_id: int}> user_id: the account that vouches
      */
     public function clientsVouchedForUnconfirmedOwners(): array
     {
-        return Capsule::table('mod_vpnhood_iap_users as u')
+        $rows = Capsule::table('mod_vpnhood_iap_users as u')
             ->join('tblusers_clients as uc', function ($join) {
                 $join->on('uc.client_id', '=', 'u.client_id')->where('uc.owner', '=', 1);
             })
@@ -976,37 +1037,78 @@ class IapRepository
             ->join('mod_vpnhood_iap_identities as i', 'i.user_id', '=', 'u.id')
             ->where('i.provider', '!=', 'whmcs')
             ->whereNull('w.email_verified_at')
-            ->whereRaw('LOWER(i.email) = LOWER(w.email)')
-            ->distinct()
-            ->get(['u.client_id', 'w.id as login_id'])
-            ->map(fn ($row) => ['client_id' => (int) $row->client_id, 'login_id' => (int) $row->login_id])
-            ->all();
+            ->orderBy('u.id')
+            ->get(['u.id as user_id', 'u.client_id', 'w.id as login_id', 'w.email as login_email', 'i.email as identity_email']);
+        $found = [];
+        foreach ($rows as $row) {
+            $key = $row->client_id . ':' . $row->login_id;
+            if (!isset($found[$key]) && self::sameAddress((string) $row->login_email, (string) $row->identity_email)) {
+                $found[$key] = ['client_id' => (int) $row->client_id, 'login_id' => (int) $row->login_id, 'user_id' => (int) $row->user_id];
+            }
+        }
+
+        return array_values($found);
     }
 
     /** Whether one of the account's Google or Apple sign-ins currently reports this address: its provider vouched for it. */
     public function providerReportsAddress(int $userId, string $email): bool
     {
-        return Capsule::table('mod_vpnhood_iap_identities')
+        $reported = Capsule::table('mod_vpnhood_iap_identities')
             ->where('user_id', $userId)
             ->where('provider', '!=', 'whmcs')
-            ->where('email', self::normalizeEmail($email))
-            ->exists();
+            ->pluck('email')->all();
+        foreach ($reported as $address) {
+            if (self::sameAddress((string) $address, $email)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
-     * End the app sessions of every account the given WHMCS login signs into with its
-     * password (its 'whmcs' identity): used when that login is secured, so a session it
-     * opened before then is not left holding the account.
+     * The app accounts a WHMCS login reaches, closed to whoever held the login when it is secured
+     * (AccountService::secureLogin): every account bound to one of its clients or carrying its
+     * password sign-in loses its sessions, but the one of the request attaching, its restore keys
+     * and their pending challenges; every one but the account being attached loses its client and
+     * that password sign-in.
+     *
+     * @param array<int,int> $clientIds the clients the login owns
      */
-    public function endAppSessionsOfWhmcsLogin(int $whmcsUserId): void
+    public function closeAppAccountsOfLogin(int $loginId, array $clientIds, ?int $attachingUserId, ?int $keepSessionId): void
     {
-        $userIds = Capsule::table('mod_vpnhood_iap_identities')
-            ->where('provider', 'whmcs')
-            ->where('provider_subject', (string) $whmcsUserId)
-            ->pluck('user_id')->all();
-        if ($userIds !== []) {
-            Capsule::table('mod_vpnhood_iap_sessions')->whereIn('user_id', $userIds)->delete();
+        $userIds = array_map('intval', Capsule::table('mod_vpnhood_iap_identities')
+            ->where('provider', 'whmcs')->where('provider_subject', (string) $loginId)->pluck('user_id')->all());
+        if ($clientIds !== []) {
+            $userIds = array_merge($userIds, array_map('intval', Capsule::table('mod_vpnhood_iap_users')
+                ->whereIn('client_id', $clientIds)->pluck('id')->all()));
         }
+        $userIds = array_values(array_unique($userIds));
+        if ($userIds === []) {
+            return;
+        }
+
+        $sessions = Capsule::table('mod_vpnhood_iap_sessions')->whereIn('user_id', $userIds);
+        if ($keepSessionId !== null) {
+            $sessions->where('id', '!=', $keepSessionId);
+        }
+        $sessions->delete();
+        Capsule::table('mod_vpnhood_iap_restore_credentials')->whereIn('user_id', $userIds)->delete();
+        Capsule::table('mod_vpnhood_iap_restore_challenges')->whereIn('user_id', $userIds)->delete();
+
+        $others = array_values(array_filter($userIds, fn (int $userId) => $userId !== $attachingUserId));
+        if ($others !== []) {
+            Capsule::table('mod_vpnhood_iap_users')->whereIn('id', $others)
+                ->update(['client_id' => null, 'updated_at' => date('Y-m-d H:i:s')]);
+            Capsule::table('mod_vpnhood_iap_identities')->whereIn('user_id', $others)
+                ->where('provider', 'whmcs')->where('provider_subject', (string) $loginId)->delete();
+        }
+    }
+
+    /** The app's pending password challenges (second factor) of a WHMCS login, ended when it is secured. */
+    public function deleteLoginChallenges(int $loginId): void
+    {
+        Capsule::table('mod_vpnhood_iap_login_challenges')->where('whmcs_user_id', $loginId)->delete();
     }
 
     /**

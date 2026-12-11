@@ -288,8 +288,10 @@ function vpnhoodiap_createSession(IapRepository $repo, array $request): array
         $identity['name'] ?? null);
 
     // the WHMCS account the IdP-proven address signs into, its login secured if it never confirmed the
-    // address (AccountService::attachIdentity); new emails stay unlinked until first purchase creates their client
-    $clientId = (new AccountService())->attachIdentity($repo, $user, $identity['email']);
+    // address (AccountService::attachIdentity), one request per address at a time; new emails stay
+    // unlinked until first purchase creates their client
+    $clientId = IapRepository::withAddressLock($identity['email'],
+        fn () => (new AccountService())->attachIdentity($repo, $user, $identity['email']));
     $clientLanguage = vpnhoodiap_clientLanguage();
     if ($clientId !== null) {
         // the IdP just gave us fresh data — mirror it onto the WHMCS client
@@ -338,7 +340,9 @@ function vpnhoodiap_passwordForm(IapRepository $repo, array $request): array
 
     $user = $service->signInToModuleAccount($outcome['whmcsUser']);
     vpnhoodiap_syncClientLanguage($user);
-    return [201, vpnhoodiap_sessionBody($user, (string) $app['store'])];
+    $result = vpnhoodiap_sessionBody($user, (string) $app['store']);
+    $service->revokeIfPasswordChanged($outcome['whmcsUser'], $result['accessToken']);
+    return [201, $result];
 }
 
 /**
@@ -367,6 +371,7 @@ function vpnhoodiap_passwordChallengeForm(IapRepository $repo, array $request): 
     vpnhoodiap_syncClientLanguage($user);
 
     $result = vpnhoodiap_sessionBody($user, (string) $app['store']);
+    $service->revokeIfPasswordChanged($outcome['whmcsUser'], $result['accessToken']);
     if ($outcome['newBackupCode'] !== null) {
         $result['newBackupCode'] = $outcome['newBackupCode'];
     }

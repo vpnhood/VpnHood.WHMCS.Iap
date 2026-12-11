@@ -610,7 +610,7 @@
             "$ref": "#/components/responses/RateLimited"
           },
           "502": {
-            "description": "Provisioning failed downstream (`provisioning_failed`), or the store did not answer while the proof was checked (`upstream_error`). Nothing is left half-created and the purchase is not acknowledged, so it is safe to retry.",
+            "description": "Provisioning failed downstream, or the buyer's account could not be settled (`provisioning_failed`), or the store did not answer while the proof was checked (`upstream_error`). Nothing is left half-created and the purchase is not acknowledged, so it is safe to retry.",
             "content": {
               "application/problem+json": {
                 "schema": {

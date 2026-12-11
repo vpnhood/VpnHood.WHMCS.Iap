@@ -72,34 +72,51 @@ account re-attaches it. The full contract and reasoning live in
 Google and Apple prove that the person owns the address they sign in with, and the addon
 takes that proof as WHMCS's own email confirmation. When the app joins a WHMCS account
 that already exists (at the first purchase, or at a Google or Apple sign-in), it joins the
-account owned by the WHMCS login whose sign-in address is that address, whatever its
-letter case. An account whose contact address matches while its owner signs in with
+open account owned by the WHMCS login whose sign-in address is that address. Addresses are
+compared whatever their letter case, but otherwise exactly: a plus-tag or an accent makes
+another address. An account whose contact address matches while its owner signs in with
 another address is never joined: a purchase makes a new account, owned by a login with the
-buyer's address.
+buyer's address. When another account already uses that address as its contact address,
+WHMCS keeps it there (it allows one account per contact address), so the new account has
+none, WHMCS mails it nothing, and an administrator is alerted to settle which account keeps
+the address.
 
 A login that never confirmed its address may have been registered by someone who does not
 own the mailbox. So before the app joins its account, or the next time an account the app
-joined earlier signs in or buys with a Google or Apple sign-in of that address, that login
-gets a new random password nobody knows, its website sessions and remember-me cookies end,
-so do its app sessions, its two-factor authentication and security question are removed,
-the pending invitations to its account are cancelled (users already on the account stay),
-and its address reads confirmed. Whoever owns the mailbox then enters the website with
-**Forgot password**, which mails that address. The addon mails nothing about it, and a
-login that confirmed its address is left as it is. A WHMCS password proves the login, not
-the mailbox, so the app's password form never does this.
+joined earlier signs in or buys with a Google or Apple sign-in of that address, everything
+that person may hold is taken back:
+
+- the login gets a new random password nobody knows; its website sessions and remember-me
+  cookies end, and its two-factor authentication, security question and sign-in links
+  (Sign in with Google and the like) are removed;
+- every app account on its accounts, or signed in with its password, is signed out on every
+  device but the one buying or signing in now, and loses its restore keys; all but the one
+  the app is joining are taken off the account;
+- the account loses its other users, its contacts and its pending invitations, and takes the
+  proven address as its contact address, so its mail, a later order's code included, reaches
+  the owner.
+
+WHMCS then mails its own password-reset link to that address, so the owner learns of it and
+sets a password, and only then does the address read confirmed: a step that fails is tried
+again at the next sign-in or purchase. A login that confirmed its address is left as it is.
+A WHMCS password proves the login, not the mailbox, so the app's password form never does
+this.
 
 The app's email-and-password form signs a login in to its own account whether or not the
 login confirmed its address. It refuses (`no_account`) only an account a Google or Apple
 sign-in already joined while its owner has not confirmed the address, as that password may
-be a stranger's: the person signs in with Google or Apple, which secures the login, or
-confirms the address on the website. The upgrade command below secures the accounts earlier
-versions left that way, so the form does not meet one.
+be a stranger's. When a Google or Apple sign-in of the account vouches for the owner's
+address, the refusal secures the login as that sign-in would; otherwise WHMCS mails its
+confirmation link to the owner's address, at most once every 15 minutes. A password
+sign-in counts for its address only while its login still has that address and owns the
+account: a login that moved to another address no longer joins a Google or Apple sign-in
+to the account. The upgrade command below secures the accounts earlier versions left, so
+the form does not meet one.
 
-**Upgrading from 1.8.24 or older.** Run this once in the WHMCS folder after the update. It
-brings the accounts earlier versions left to the state above and prints how many there
-were: those that 1.8.23 and older closed until their owner confirmed the address (nothing
-is closed now), and those a Google or Apple sign-in joined before 1.8.24 while their owner
-had not confirmed it.
+**Upgrading from 1.8.25 or older.** Run this once in the WHMCS folder after the update. It
+secures the logins earlier versions left unconfirmed under an account a Google or Apple
+sign-in of the owner's own address joined, including those 1.8.23 and older closed until
+their owner confirmed (nothing is closed now), and prints how many it secured.
 
 ```bash
 php -r 'require "init.php"; require "modules/addons/vpnhoodiap/vpnhoodiap.php";

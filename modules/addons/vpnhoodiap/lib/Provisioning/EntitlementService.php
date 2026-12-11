@@ -223,16 +223,37 @@ class EntitlementService
                     . ' which already holds an active store subscription — the account now holds two.');
             }
 
-            // the client of the login with this address, that login secured if it never confirmed the address
-            // (AccountService::attachIdentity); else a new client, owned by that login when it owns none (secured
-            // the same way), or by a new one
+            // ---- account step: the client of the login with this address, that login secured if it never
+            // confirmed the address (AccountService::attachIdentity); else a new client, owned by that login
+            // when it owns none (secured the same way), or by a new one. One request per address at a time;
+            // the buyer's own session stays open. The money has moved, so a failure parks like the gates above.
             $accounts = new AccountService();
             $clients = new ClientProvisioner();
-            $clientId = $accounts->attachIdentity($this->repo, $user, (string) $user['email']);
-            if ($clientId === null) {
-                $clientId = $clients->createClient((string) $user['email'], $user['display_name'] ?? null,
-                    $clientLanguage, $accounts->loginForNewClient($this->repo, $user, (string) $user['email']));
-                $this->repo->linkUserClient((int) $user['id'], $clientId);
+            $email = (string) $user['email'];
+            try {
+                $clientId = IapRepository::withAddressLock($email, function () use ($accounts, $clients, $user, $email, $clientLanguage) {
+                    $clientId = $accounts->attachIdentity($this->repo, $user, $email,
+                        isset($user['session_id']) ? (int) $user['session_id'] : null);
+                    if ($clientId === null) {
+                        $clientId = $clients->createClient($email, $user['display_name'] ?? null, $clientLanguage,
+                            $accounts->loginForNewClient($this->repo, $user, $email));
+                        $this->repo->linkUserClient((int) $user['id'], $clientId);
+                        if ((string) Capsule::table('tblclients')->where('id', $clientId)->value('email') === '') {
+                            $this->repo->alert("vpnhoodiap: client #$clientId was made for app account #{$user['id']} with no"
+                                . ' contact address, as another client uses the address its login proved and WHMCS keeps a'
+                                . ' contact address to one client. WHMCS mails this client nothing until an administrator'
+                                . ' settles which client keeps the address.');
+                        }
+                    }
+
+                    return $clientId;
+                });
+            } catch (\Throwable $e) {
+                $this->updateRow($row, ['status' => 'pending',
+                    'last_error' => substr("the buyer's WHMCS account: " . ApiException::logMessage($e), 0, 500)], $record);
+                $this->repo->alert("vpnhoodiap: purchase {$record->purchaseKey} parked: the WHMCS account for app account"
+                    . " #{$user['id']} could not be settled: " . ApiException::logMessage($e));
+                throw new ApiException('The account could not be prepared. Please try again shortly.', 502, 'provisioning_failed');
             }
             // keep the client in step with the account's latest known name; the app's language if it has none
             $clients->syncClient($clientId, $user['display_name'] ?? null, $clientLanguage);

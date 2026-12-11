@@ -22,13 +22,16 @@ sign-in, and for in-app purchases if it sells them), and it updates on its own s
   Webhook auth is two-layer: secret path token AND store-native proof (Pub/Sub OIDC /
   Apple JWS). Notification bodies and client proofs are pointers only — entitlement
   comes from re-fetching the purchase from the store API.
-- **Capsule writes only to `mod_vpnhood_iap_*` tables**, but for four writes no localAPI
+- **Capsule writes only to `mod_vpnhood_iap_*` tables**, but for five writes no localAPI
   command makes: the bookkeeping gateway's rows in `tblpaymentgateways`, the module's own
   rows in `tbladdonmodules` (its access setting, the updates widget's cache, its version once
   the cron has run a pending upgrade), that gateway
-  stamped as the payment method of a store order, its service and its invoice, and the
+  stamped as the payment method of a store order, its service and its invoice, the
   account deletion's erasures (`AccountDeletionService::eraseClientTraces`, WHMCS's invoice
-  snapshots included). Clients, orders, invoices and services are otherwise only ever
+  snapshots included), and a secured login's sign-in links (`AccountService::secureLogin`,
+  erased as the deletion erases them). A secured login's own state (password, tokens, second
+  factor, security question, confirmation) and its client's invitations go through WHMCS's
+  own models' methods. Clients, orders, invoices and services are otherwise only ever
   touched through localAPI. The module also keeps WHMCS's "Store Client Data Snapshot"
   setting on, through WHMCS's own `Setting` (`AccountDeletionService::keepInvoiceSnapshotsOn`):
   a deleted person's invoices keep the buyer only through those snapshots.

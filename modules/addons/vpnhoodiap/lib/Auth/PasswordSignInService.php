@@ -11,6 +11,8 @@ if (!defined('WHMCS') && !defined('VPNHOODIAP_TEST')) {
     die('This file cannot be accessed directly');
 }
 
+require_once __DIR__ . '/../Provisioning/AccountService.php';
+
 /**
  * The password grant: sign in with the WHMCS client-area credentials, second
  * factor included — entirely on this API, never via a WHMCS page.
@@ -198,10 +200,12 @@ class PasswordSignInService
     /**
      * The account the password form never opens: one a Google or Apple sign-in already joined
      * while the owner login of its client has not confirmed its address. That login may have
-     * been registered by someone who does not own the mailbox, and the provider's proof secures
-     * it at the account's next such sign-in or purchase (AccountService::attachIdentity, and
-     * the upgrade command for accounts joined before); until then its password must not reach
-     * the account. Any other login signs in to its own account, confirmed or not.
+     * been registered by someone who does not own the mailbox, so its password must not reach the
+     * account. When one of the account's Google or Apple sign-ins reports the owner's own address,
+     * that proof secures the login here, as a sign-in with it would (AccountService::secureLogin);
+     * otherwise WHMCS mails its confirmation link to the owner's address, the way out for whoever
+     * owns that mailbox (AccountService::mailConfirmationLink). Any other login signs in to its own
+     * account, confirmed or not.
      *
      * @throws ApiException 403 no_account
      */
@@ -211,9 +215,35 @@ class PasswordSignInService
             return;
         }
         $owner = $this->repo->clientOwnerUser((int) $clientId);
-        if ($owner === null || $owner->getAttribute('email_verified_at') === null) {
-            throw new ApiException('This account\'s owner has not confirmed their email address: sign in with Google '
-                . 'or Apple, or confirm the address on the website.', 403, 'no_account');
+        if ($owner !== null && $owner->getAttribute('email_verified_at') !== null) {
+            return;
+        }
+        if ($owner !== null) {
+            $accounts = new \WHMCS\Module\Addon\VpnHoodIap\Provisioning\AccountService();
+            if ($this->repo->providerReportsAddress((int) $account['id'], (string) $owner->email)) {
+                IapRepository::withAddressLock((string) $owner->email,
+                    fn () => $accounts->secureLogin($this->repo, $owner, (int) $clientId, (int) $account['id']));
+            } else {
+                $accounts->mailConfirmationLink($owner, (int) $clientId);
+            }
+        }
+        throw new ApiException('This account\'s owner has not confirmed their email address: sign in with Google '
+            . 'or Apple, or confirm the address on the website.', 403, 'no_account');
+    }
+
+    /**
+     * A session the password opened, revoked again when the login's password changed while it was
+     * being issued: securing the login (AccountService::secureLogin) ends the sessions it finds, and
+     * one issued between the password check and that moment would otherwise outlive it.
+     *
+     * @throws ApiException 401 invalid_credentials, the answer a wrong password gets
+     */
+    public function revokeIfPasswordChanged(User $whmcsUser, string $sessionToken): void
+    {
+        $current = (string) Capsule::table('tblusers')->where('id', (int) $whmcsUser->id)->value('password');
+        if (!hash_equals((string) $whmcsUser->getAuthPassword(), $current)) {
+            (new SessionService())->revoke($sessionToken);
+            throw new ApiException(self::CREDENTIALS_MESSAGE, 401, 'invalid_credentials');
         }
     }
 

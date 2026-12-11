@@ -3,40 +3,38 @@
  * identity-attach.test.php — an app identity joining a WHMCS account that already exists
  * (AccountService::attachIdentity, one rule for the purchase and the Google/Apple sign-in):
  *
- *   1. an owner login that never confirmed its address, signed in on the website, with a
- *      second factor, a security question, a user it invited and an invitation still pending: a
- *      store purchase with that address, in other letter case, joins its account and secures the
- *      login first. The old password no longer verifies, the website session is over, the
- *      remember-me token, second factor, security question and pending invitation are gone, the
- *      invited user stays, the address reads confirmed, and nothing is mailed; the purchase
- *      delivers its code all the same;
- *   2. the mailbox's owner then enters by "forgot password": the link WHMCS mails that address
- *      sets a new password, which signs in, and the codes page shows the purchase's code;
- *   3. an owner login that never confirmed its address signs in to the app with its password, over
- *      the API, into its own account; a purchase on that session delivers its code and secures
- *      nothing (a WHMCS password proves the login, not the mailbox), and the app reads the code.
- *      A Google sign-in with the address then joins the account and secures the login: the
- *      password's app session is over, and the old password fails in the app too;
- *   4. an owner login that confirmed its address: joined, and nothing about the login changes;
- *   5. an account whose contact address matches while its owner login has another address: not
- *      joined. The purchase's new account goes under a new login with the address, without a
- *      contact address of its own (WHMCS refuses one another account uses), and the other
- *      account is untouched;
- *   6. a login with the address that owns no account: not joined; it is secured, and the new
- *      account is made under it, but never for an app account no Google or Apple sign-in
- *      vouches for;
- *   7. the app's password form refuses an account a Google or Apple sign-in already joined while
- *      its owner never confirmed the address, by that owner's password or by another login's way
- *      in (403 no_account), before joining anything;
- *   8. the accounts earlier versions left (requires_email_verification, and accounts a Google
- *      sign-in vouches for while their owner never confirmed) are brought to the same state by
- *      AccountService::secureAccountsFromEarlierVersions.
+ *   1. an owner login that never confirmed its address, signed in on the website, with what a
+ *      stranger who registered the address could set up (a second factor, a security question,
+ *      a sign-in link, a contact, a user, a pending invitation, their own contact address, a
+ *      password session with a restore key and pending challenges, another app account on the
+ *      client): a Google sign-in joins the password's app account and its purchase secures the
+ *      login. All of that is gone, the buying session stays open, the purchase delivers, WHMCS
+ *      mails one password-reset link, and the address reads confirmed;
+ *   2. that link sets a new password, which signs in, and the codes page shows the code;
+ *   3. an unconfirmed owner signs in to the app by its password, gets its account and a code; a
+ *      Google sign-in secures the login, and the old password fails in the app; a session issued
+ *      while the password changed is revoked; the address lock holds one request at a time;
+ *   4. a password sign-in counts for its address only while its login still has it (WHMCS clears
+ *      the login's confirmation when the address changes) and owns the account's client;
+ *   5. a confirmed owner: joined, nothing changes; of several open clients the one with the proven
+ *      contact address, never a closed one;
+ *   6. a client whose contact address matches while its owner has another address: not joined; the
+ *      purchase's new client gets no contact address (WHMCS refuses the duplicate) and so no WHMCS
+ *      mail, which the module reports;
+ *   7. a login with the address that owns no account: secured and the new account made under it;
+ *      a purchase whose account step fails is parked;
+ *   8. the password form's refusal: it secures a login a Google sign-in of the account vouches for,
+ *      and otherwise mails WHMCS's confirmation link, at most once every 15 minutes;
+ *   9. the upgrade command (AccountService::secureAccountsFromEarlierVersions): the same address
+ *      check before it secures;
+ *  10. one address comparison (plus-tags and accents distinct), and the address confirmed last, so
+ *      a failed step is retried.
  *
- * ⚠ Places ONE real order on a vpnhoodstore product, as redeem.test.php does: its access token
- * is terminated and the order deleted in cleanup. Product: env IAP_TEST_PID, else the first
- * vpnhoodstore product. The rest is throwaway clients and logins on @vpnhood.test and one
- * security question, all removed again. The reset mail is read from the box's mail catcher
- * (Mailpit; MAILPIT_URL overrides its default address).
+ * ⚠ Places THREE real orders on a vpnhoodstore product, as redeem.test.php does: their access
+ * tokens are terminated and the orders deleted in cleanup. Product: env IAP_TEST_PID, else the
+ * first vpnhoodstore product. The rest is throwaway clients and logins on @vpnhood.test and one
+ * security question, all removed again. Mail is read from the box's mail catcher (Mailpit;
+ * MAILPIT_URL overrides its default address).
  */
 
 require __DIR__ . '/lib/common.php';
@@ -356,7 +354,7 @@ Capsule::table('mod_vpnhood_iap_products')->insert([
 $app = $repo->getApp($appId);
 
 try {
-    // -- 1. an owner login that never confirmed its address -------------------------------------------
+    // -- 1. an owner login that never confirmed its address, and what a stranger set up around it --
     $heldEmail = "Attach-Held-$marker@VpnHood.test";
     $heldPassword = newPassword('Ah');
     $heldClientId = makeClient($heldEmail, $heldPassword, 'Held', $clientIds);
@@ -372,7 +370,6 @@ try {
     (string) Capsule::table('tblusers')->where('id', $held->id)->value('remember_token') !== ''
         ? ok('premise: the login holds a remember-me token') : bad('premise broken: no remember-me token after signing in with remember me');
 
-    // what a stranger who registered the address could have set up
     $questionId = (int) Capsule::table('tbladminsecurityquestions')->insertGetId([
         'question' => encrypt("identity-attach $marker"), 'created_at' => $now, 'updated_at' => $now,
     ]);
@@ -382,9 +379,7 @@ try {
     $tfa->setUser($held);
     $tfa->activateUser('totp', ['secret' => implode('', array_map(fn () => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[random_int(0, 31)], range(1, 16)))]);
     $held = User::find($held->id);
-    $held->hasTwoFactorAuthEnabled() && (int) $held->security_question_id === $questionId
-        ? ok('premise: the login has a second factor and a security question')
-        : bad('premise broken: the second factor or the security question did not stick');
+    $strangerAddress = "attach-stranger-$marker@vpnhood.test";
     $admin = (string) Capsule::table('tbladmins')->where('disabled', 0)->orderBy('id')->value('username');
     $guestEmail = "attach-guest-$marker@vpnhood.test";
     $invites = [
@@ -395,16 +390,43 @@ try {
     $guestId = (int) ($added['user_id'] ?? 0);
     $loginIds[] = $guestId;
     UserInvite::ofAccount($heldClientId)->pending()->where('email', $guestEmail)->first()?->accept(User::find($guestId));
-    ($invites[0]['result'] ?? '') === 'success' && ($invites[1]['result'] ?? '') === 'success'
-        && Capsule::table('tblusers_clients')->where('client_id', $heldClientId)->where('auth_user_id', $guestId)->where('owner', 0)->exists()
-        && UserInvite::ofAccount($heldClientId)->pending()->count() === 1
-        ? ok('premise: the account has a user it invited and an invitation still pending')
-        : bad('premise broken: the invitations are not as set up: ' . json_encode($invites));
+    $contact = localAPI('AddContact', ['clientid' => $heldClientId, 'firstname' => 'Stranger', 'lastname' => 'Contact', 'email' => "attach-contact-of-$marker@vpnhood.test"]);
+    localAPI('UpdateClient', ['clientid' => $heldClientId, 'email' => $strangerAddress, 'skipvalidation' => true]);
+    Capsule::table('tblauthn_account_links')->insert(['provider' => 'Google', 'remote_user_id' => "stranger-$marker",
+        'user_id' => (int) $held->id, 'client_id' => null, 'created_at' => $now, 'updated_at' => $now]);
+    // the stranger's own password sign-in to the app, and another app account on the client
+    $handle = $repo->createUserForWhmcsClient((string) $held->id, $heldEmail, false, 'Stranger', $heldClientId);
+    $strangerToken = (new SessionService($repo))->issue((int) $handle['id'])['token'];
+    $other = $repo->findOrCreateUser('google', "$marker-other", "attach-other-$marker@vpnhood.test", true, 'Other');
+    $repo->linkUserClient((int) $other['id'], $heldClientId);
+    $otherToken = (new SessionService($repo))->issue((int) $other['id'])['token'];
+    foreach ([(int) $handle['id'], (int) $other['id']] as $userId) {
+        Capsule::table('mod_vpnhood_iap_restore_credentials')->insert(['user_id' => $userId,
+            'credential_id' => "$marker-$userId", 'public_key_pem' => 'fixture', 'origin' => 'fixture', 'created_at' => $now]);
+        Capsule::table('mod_vpnhood_iap_restore_challenges')->insert(['purpose' => 'register',
+            'challenge_hash' => hash('sha256', "$marker-$userId"), 'user_id' => $userId, 'expires_at' => date('Y-m-d H:i:s', time() + 300), 'created_at' => $now]);
+    }
+    Capsule::table('mod_vpnhood_iap_login_challenges')->insert(['token_hash' => hash('sha256', "$marker-challenge"),
+        'whmcs_user_id' => (int) $held->id, 'package_name' => 'com.vpnhood.test', 'attempts' => 0,
+        'expires_at' => date('Y-m-d H:i:s', time() + 300), 'created_at' => $now]);
+    $held->hasTwoFactorAuthEnabled() && (int) $held->security_question_id === $questionId
+        && ($invites[0]['result'] ?? '') === 'success' && ($invites[1]['result'] ?? '') === 'success'
+        && Capsule::table('tblusers_clients')->where('client_id', $heldClientId)->where('auth_user_id', $guestId)->exists()
+        && ($contact['result'] ?? '') === 'success'
+        && (string) Capsule::table('tblclients')->where('id', $heldClientId)->value('email') === $strangerAddress
+        ? ok('premise: the stranger\'s second factor, security question, link, contact, user, invitation, address, password session, restore keys, challenges and other app account are in place')
+        : bad('premise broken: the stranger\'s setup is not in place: ' . json_encode([$invites, $contact]));
 
     $buyer = $repo->findOrCreateUser('google', "$marker-held", strtolower($heldEmail), true, 'Held Buyer');
-    $buyer['client_id'] === null ? ok('the Google buyer\'s app account starts with no client') : bad('the buyer\'s app account already had a client');
+    (int) $buyer['id'] === (int) $handle['id']
+        ? ok('a Google sign-in with the address joins the app account the password sign-in made (that password sign-in still holds)')
+        : bad('the Google sign-in made another account');
+    $buyerToken = (new SessionService($repo))->issue((int) $buyer['id'])['token'];
+    $buyerSessionId = (int) Capsule::table('mod_vpnhood_iap_sessions')->where('token_hash', hash('sha256', $buyerToken))->value('id');
+    $mailsBefore = count(mailedResetLinks($heldEmail));
     $record = makeRecord((string) $buyer['external_uid'], "itest-attach-$marker");
-    $result = (new EntitlementService($repo))->redeem($app, $record, $buyer, new AttachStoreAdapter($record));
+    $result = (new EntitlementService($repo))->redeem($app, $record, $repo->getUser((int) $buyer['id']) + ['session_id' => $buyerSessionId],
+        new AttachStoreAdapter($record));
     $orderId = (int) Capsule::table('mod_vpnhood_iap_purchases')->where('purchase_key', $record->purchaseKey)->value('whmcs_order_id');
     if ($orderId > 0) {
         $createdOrderIds[] = $orderId;
@@ -413,8 +435,11 @@ try {
     ($result['state'] ?? '') === 'provisioned' && $accessCode !== ''
         ? ok('the purchase provisioned and delivered its code') : bad('the purchase did not deliver: ' . json_encode($result));
     (int) ($repo->getUser((int) $buyer['id'])['client_id'] ?? 0) === $heldClientId
-        ? ok('the purchase joined the account of the login with the address, matched case-blind')
-        : bad('the purchase did not join the existing account');
+        ? ok('the buyer\'s account stays on the client') : bad('the buyer\'s account lost the client');
+    Capsule::table('mod_vpnhood_iap_sessions')->where('id', $buyerSessionId)->exists()
+        ? ok('the buying session stays open (the app reads the code it just bought)') : bad('the buying session was ended');
+    !Capsule::table('mod_vpnhood_iap_sessions')->where('token_hash', hash('sha256', $strangerToken))->exists()
+        ? ok('the password\'s session on that account is ended') : bad('the password\'s session survived');
 
     $held = User::find($held->id);
     !$held->verifyPassword($heldPassword) ? ok('the old password no longer verifies') : bad('the old password still verifies');
@@ -423,30 +448,35 @@ try {
         ? ok('the remember-me token is gone') : bad('the remember-me token is still there');
     !$held->hasTwoFactorAuthEnabled() ? ok('the second factor is gone') : bad('the second factor is still on');
     (int) $held->security_question_id === 0 ? ok('the security question is gone') : bad('the security question is still set');
+    !Capsule::table('tblauthn_account_links')->where('user_id', $held->id)->exists() ? ok('the sign-in link is gone') : bad('the sign-in link is still there');
+    !Capsule::table('tblusers_clients')->where('client_id', $heldClientId)->where('auth_user_id', $guestId)->exists()
+        ? ok('the user on the account is removed') : bad('the user on the account is still there');
+    !Capsule::table('tblcontacts')->where('userid', $heldClientId)->exists() ? ok('the contact is dropped') : bad('the contact is still there');
     UserInvite::ofAccount($heldClientId)->pending()->count() === 0 ? ok('the pending invitation is cancelled') : bad('the pending invitation is still open');
-    Capsule::table('tblusers_clients')->where('client_id', $heldClientId)->where('auth_user_id', $guestId)->exists()
-        ? ok('the user who already joined the account stays') : bad('the user who already joined the account was removed');
+    IapRepository::sameAddress((string) Capsule::table('tblclients')->where('id', $heldClientId)->value('email'), $heldEmail)
+        ? ok('the client\'s contact address is the proven one again') : bad('the client\'s contact address is still the stranger\'s');
+    $otherRow = $repo->getUser((int) $other['id']);
+    $otherRow['client_id'] === null && !Capsule::table('mod_vpnhood_iap_sessions')->where('token_hash', hash('sha256', $otherToken))->exists()
+        ? ok('the other app account is taken off the client and signed out') : bad('the other app account kept the client or its session');
+    !Capsule::table('mod_vpnhood_iap_restore_credentials')->where('credential_id', 'like', "$marker-%")->exists()
+        && !Capsule::table('mod_vpnhood_iap_restore_challenges')->whereIn('user_id', [(int) $handle['id'], (int) $other['id']])->exists()
+        ? ok('their restore keys and challenges are gone') : bad('a restore key or challenge survived');
+    !Capsule::table('mod_vpnhood_iap_login_challenges')->where('whmcs_user_id', $held->id)->exists()
+        ? ok('the pending password challenge is gone') : bad('the pending password challenge survived');
     ($after = $site->codesPage()) === 'signed out' ? ok('the website session is over') : bad("the website session survived: $after");
     Capsule::table('tblactivitylog')->where('userid', $heldClientId)->where('description', 'like', securedLine((int) $held->id))->exists()
         ? ok('the activity log says what happened to the login') : bad('no activity log line for the secured login');
-    $subjects = mailedSubjects($heldEmail);
-    array_filter($subjects, fn ($subject) => stripos($subject, 'password') !== false) === []
-        ? ok('nothing about the password was mailed (the address got: ' . implode('; ', $subjects) . ')')
-        : bad('a password mail went out unasked: ' . implode('; ', $subjects));
-
-    // -- 2. the mailbox's owner enters by "forgot password" -----------------------------------------
-    $reset = new Browser();
-    [, , $page] = $reset->go('GET', 'index.php?rp=/password/reset');
-    [$status] = $reset->go('POST', 'index.php?rp=/password/reset',
-        ['token' => Browser::formToken($page), 'action' => 'reset', 'email' => strtolower($heldEmail)]);
     $links = [];
-    for ($i = 0; $i < 10 && $links === []; $i++) {
+    for ($i = 0; $i < 10 && count($links) <= $mailsBefore; $i++) {
         $links = mailedResetLinks($heldEmail);
-        if ($links === []) {
+        if (count($links) <= $mailsBefore) {
             sleep(1);
         }
     }
-    count($links) === 1 ? ok("\"forgot password\" mailed the address its link (HTTP $status)") : bad('"forgot password" mailed ' . count($links) . ' links');
+    count($links) === $mailsBefore + 1 ? ok('WHMCS mailed one password-reset link to the proven address') : bad('password-reset mails: ' . (count($links) - $mailsBefore));
+
+    // -- 2. the owner sets a password with that link ------------------------------------------------
+    $reset = new Browser();
     $buyerPassword = newPassword('Nb');
     if ($links !== []) {
         [, $next] = $reset->go('GET', $links[0]);
@@ -463,7 +493,7 @@ try {
     $accessCode !== '' && str_contains($codesBody, htmlspecialchars($accessCode, ENT_QUOTES))
         ? ok('the codes page shows the purchase\'s code') : bad('the codes page does not show the purchase\'s code');
 
-    // -- 3. an owner login that never confirmed its address, in the app by its password -------------
+    // -- 3. an unconfirmed owner in the app by its password ---------------------------------------------
     $appEmail = "attach-app-$marker@vpnhood.test";
     $appPassword = newPassword('Ap');
     $appClientId = makeClient($appEmail, $appPassword, 'App', $clientIds);
@@ -476,11 +506,11 @@ try {
         : bad("that password sign-in answered $status: " . json_encode($body));
     $handleId = (int) Capsule::table('mod_vpnhood_iap_identities')->where('provider', 'whmcs')
         ->where('provider_subject', (string) $appLogin->id)->value('user_id');
-    $handle = $repo->getUser($handleId);
-    $handle !== null && (int) $handle['client_id'] === $appClientId
+    $appHandle = $repo->getUser($handleId);
+    $appHandle !== null && (int) $appHandle['client_id'] === $appClientId
         ? ok('…into its own account') : bad('the password sign-in did not reach its own account');
-    $record = makeRecord((string) ($handle['external_uid'] ?? ''), "itest-password-$marker");
-    $result = (new EntitlementService($repo))->redeem($app, $record, $handle ?? [], new AttachStoreAdapter($record));
+    $record = makeRecord((string) ($appHandle['external_uid'] ?? ''), "itest-password-$marker");
+    $result = (new EntitlementService($repo))->redeem($app, $record, $appHandle ?? [], new AttachStoreAdapter($record));
     $orderId = (int) Capsule::table('mod_vpnhood_iap_purchases')->where('purchase_key', $record->purchaseKey)->value('whmcs_order_id');
     if ($orderId > 0) {
         $createdOrderIds[] = $orderId;
@@ -494,16 +524,17 @@ try {
     $status === 200 && ($body['accessCodeInfo']['accessCode'] ?? '') === $appCode
         ? ok('the app reads the account and its code over the password session') : bad("GET /account answered $status without the code");
     $joined = $repo->findOrCreateUser('google', "$marker-app", $appEmail, true, 'App Buyer');
-    (int) $joined['id'] === $handleId
-        ? ok('premise: a Google sign-in with the address joins the account the password sign-in made')
-        : bad('premise broken: the Google sign-in made another account');
-    $accounts->attachIdentity($repo, $joined, $appEmail) === $appClientId
-        ? ok('the joined account keeps its client') : bad('the joined account lost its client');
+    $googleToken = (new SessionService($repo))->issue((int) $joined['id'])['token'];
+    $googleSessionId = (int) Capsule::table('mod_vpnhood_iap_sessions')->where('token_hash', hash('sha256', $googleToken))->value('id');
+    $accounts->attachIdentity($repo, $joined, $appEmail, $googleSessionId) === $appClientId
+        ? ok('a Google sign-in with the address joins that account, which keeps its client') : bad('the joined account lost its client');
     $appLogin = User::find($appLogin->id);
     !$appLogin->verifyPassword($appPassword) && $appLogin->emailVerified()
         ? ok('the Google sign-in secures the login') : bad('the Google sign-in left the login as it was');
     [$status] = apiJson('GET', '/account', null, $appToken);
     $status === 401 ? ok('the password\'s app session is over') : bad("the password's app session still answers $status");
+    [$status] = apiJson('GET', '/account', null, $googleToken);
+    $status === 200 ? ok('the session of the request that secured it still answers') : bad("the securing request's own session answers $status");
     try {
         $passwords->signInWithPassword($appEmail, $appPassword, 'com.vpnhood.test');
         bad('the old password still signs in to the app');
@@ -512,47 +543,133 @@ try {
             ? ok('the old password fails in the app too') : bad('old password → ' . $e->getHttpStatus() . ' ' . $e->getErrorCode());
     }
 
-    // -- 4. an owner login that confirmed its address ------------------------------------------------
+    // a session issued while the password changed underneath it is revoked again
+    $raceEmail = "attach-race-$marker@vpnhood.test";
+    $raceClientId = makeClient($raceEmail, newPassword('Ar'), 'Race', $clientIds);
+    $raceLogin = loginOf($raceEmail);
+    $raceHandle = $repo->createUserForWhmcsClient((string) $raceLogin->id, $raceEmail, false, 'Race', $raceClientId);
+    $raceToken = (new SessionService($repo))->issue((int) $raceHandle['id'])['token'];
+    $passwords->revokeIfPasswordChanged(User::find($raceLogin->id), $raceToken);
+    Capsule::table('mod_vpnhood_iap_sessions')->where('token_hash', hash('sha256', $raceToken))->exists()
+        ? ok('a session whose password did not change stays') : bad('a session was revoked though its password did not change');
+    $stale = User::find($raceLogin->id);
+    $changed = User::find($raceLogin->id);
+    $changed->updatePassword(newPassword('Rr'));
+    $changed->save();
+    try {
+        $passwords->revokeIfPasswordChanged($stale, $raceToken);
+        bad('a session issued while its password changed was kept');
+    } catch (ApiException $e) {
+        $e->getErrorCode() === 'invalid_credentials' && !Capsule::table('mod_vpnhood_iap_sessions')->where('token_hash', hash('sha256', $raceToken))->exists()
+            ? ok('a session issued while its password changed is revoked (401 invalid_credentials)') : bad('the raced session was not revoked');
+    }
+
+    // one request per address at a time: the lock is held while attachIdentity decides
+    $lockName = 'vpnhoodiap.address.' . sha1(mb_strtolower($raceEmail, 'UTF-8'));
+    $heldElsewhere = IapRepository::withAddressLock(strtoupper($raceEmail),
+        fn () => (int) one($db, 'SELECT GET_LOCK(?, 0) AS l', [$lockName])['l']);
+    $heldElsewhere === 0 ? ok('while one request holds an address, another cannot take it') : bad('the address lock let a second request in');
+    $freeAfter = (int) one($db, 'SELECT GET_LOCK(?, 0) AS l', [$lockName])['l'];
+    one($db, 'SELECT RELEASE_LOCK(?) AS r', [$lockName]);
+    $freeAfter === 1 ? ok('…and it is free again afterwards') : bad('the address lock was not released');
+
+    // -- 4. a password sign-in counts only while its login still has the address and owns the account --
+    $movedEmail = "attach-moved-$marker@vpnhood.test";
+    $movedPassword = newPassword('Am');
+    $movedClientId = makeClient($movedEmail, $movedPassword, 'Moved', $clientIds);
+    $movedLogin = loginOf($movedEmail);
+    $movedLogin->setEmailVerificationCompleted();
+    $movedHandle = $repo->createUserForWhmcsClient((string) $movedLogin->id, $movedEmail, true, 'Moved', $movedClientId);
+    $profile = new Browser();
+    $profile->signIn($movedEmail, $movedPassword);
+    [, , $page] = $profile->go('GET', 'index.php?rp=/user/profile');
+    $profile->go('POST', 'index.php?rp=/user/profile/email/save',
+        ['token' => Browser::formToken($page), 'email' => "attach-moved-to-$marker@vpnhood.test", 'existing_password' => $movedPassword]);
+    $movedLogin = User::find($movedLogin->id);
+    IapRepository::sameAddress((string) $movedLogin->email, "attach-moved-to-$marker@vpnhood.test") && !$movedLogin->emailVerified()
+        ? ok('WHMCS clears a login\'s confirmation when its address changes (the website\'s own form)')
+        : bad('the address change did not clear the confirmation, or did not happen');
+    (int) $repo->findOrCreateUser('google', "$marker-moved", $movedEmail, true, 'Moved Away')['id'] !== (int) $movedHandle['id']
+        ? ok('a Google sign-in with the old address does not join the account of a login that moved away from it')
+        : bad('the moved login\'s password sign-in still joined a Google sign-in');
+    $offEmail = "attach-off-$marker@vpnhood.test";
+    $offClientId = makeClient($offEmail, newPassword('Ao'), 'Off', $clientIds);
+    $offHandle = $repo->createUserForWhmcsClient((string) loginOf($offEmail)->id, $offEmail, false, 'Off', $offClientId);
+    Capsule::table('mod_vpnhood_iap_users')->where('id', (int) $offHandle['id'])->update(['client_id' => null]);
+    (int) $repo->findOrCreateUser('google', "$marker-off", $offEmail, true, 'Off')['id'] !== (int) $offHandle['id']
+        ? ok('nor the account of one whose account is no longer on its client') : bad('a password sign-in off its client still joined a Google sign-in');
+
+    // -- 5. an owner login that confirmed its address ------------------------------------------------
     $confirmedEmail = "attach-confirmed-$marker@vpnhood.test";
     $confirmedPassword = newPassword('Ac');
     $confirmedClientId = makeClient($confirmedEmail, $confirmedPassword, 'Confirmed', $clientIds);
     $confirmed = loginOf($confirmedEmail);
     $confirmed->setEmailVerificationCompleted();
     $confirmedHash = (string) Capsule::table('tblusers')->where('id', $confirmed->id)->value('password');
+    // of its several clients: the open one whose contact address is the proven one, never a closed one
+    localAPI('UpdateClient', ['clientid' => $confirmedClientId, 'email' => "attach-elsewhere-$marker@vpnhood.test", 'skipvalidation' => true]);
+    $second = localAPI('AddClient', ['firstname' => 'Attach', 'lastname' => 'Second', 'owner_user_id' => (int) $confirmed->id,
+        'email' => $confirmedEmail, 'country' => 'US', 'skipvalidation' => true, 'noemail' => true]);
+    $secondClientId = (int) ($second['clientid'] ?? 0);
+    $clientIds[] = $secondClientId;
     $confirmedUser = $repo->findOrCreateUser('google', "$marker-confirmed", $confirmedEmail, true, 'Confirmed Buyer');
-    $accounts->attachIdentity($repo, $confirmedUser, strtoupper($confirmedEmail)) === $confirmedClientId
-        ? ok('a confirmed owner\'s account is joined') : bad('a confirmed owner\'s account was not joined');
+    $accounts->attachIdentity($repo, $confirmedUser, strtoupper($confirmedEmail)) === $secondClientId
+        ? ok('a confirmed owner\'s account is joined: of several clients, the one whose contact address is the proven one')
+        : bad('the confirmed owner\'s account was not joined to the client with the proven contact address');
     (string) Capsule::table('tblusers')->where('id', $confirmed->id)->value('password') === $confirmedHash
         && User::find($confirmed->id)->verifyPassword($confirmedPassword)
         ? ok('a confirmed owner keeps their password') : bad('a confirmed owner\'s password changed');
-    !Capsule::table('tblactivitylog')->where('userid', $confirmedClientId)->where('description', 'like', securedLine((int) $confirmed->id))->exists()
+    !Capsule::table('tblactivitylog')->where('description', 'like', securedLine((int) $confirmed->id))->exists()
         ? ok('nothing is logged for a confirmed owner') : bad('a confirmed owner was logged as secured');
+    $closedEmail = "attach-closed-$marker@vpnhood.test";
+    $closedClientId = makeClient($closedEmail, newPassword('Az'), 'Closed', $clientIds);
+    loginOf($closedEmail)->setEmailVerificationCompleted();
+    localAPI('CloseClient', ['clientid' => $closedClientId]);
+    $closedUser = $repo->findOrCreateUser('google', "$marker-closed", $closedEmail, true, 'Closed Buyer');
+    $accounts->attachIdentity($repo, $closedUser, $closedEmail) === null
+        ? ok('a closed client is never joined') : bad('a closed client was joined');
 
-    // -- 5. the contact address matches while the owner login has another ---------------------------
+    // -- 6. the contact address matches while the owner login has another ---------------------------
     $ownerEmail = "attach-owner-$marker@vpnhood.test";
     $contactEmail = "attach-contact-$marker@vpnhood.test";
     $ownerPassword = newPassword('Ao');
     $contactClientId = makeClient($ownerEmail, $ownerPassword, 'Contact', $clientIds);
     localAPI('UpdateClient', ['clientid' => $contactClientId, 'email' => $contactEmail, 'skipvalidation' => true]);
     $contactUser = $repo->findOrCreateUser('google', "$marker-contact", $contactEmail, true, 'Contact Buyer');
-    $accounts->attachIdentity($repo, $contactUser, $contactEmail) === null
-        && $repo->getUser((int) $contactUser['id'])['client_id'] === null
-        ? ok('an account whose owner signs in with another address is not joined')
-        : bad('an account was joined by its contact address');
-    $newClientId = (new ClientProvisioner())->createClient($contactEmail, 'Contact Buyer', null, $accounts->loginFor($contactEmail));
-    $clientIds[] = $newClientId;
-    $newOwner = $repo->clientOwnerUser($newClientId);
-    $newClientId !== $contactClientId && $newOwner !== null && strtolower((string) $newOwner->email) === $contactEmail
-        ? ok('the purchase\'s new account is owned by a new login with the address') : bad('the new account\'s owner is not a login with the address');
-    $newOwner !== null && $newOwner->emailVerified() ? ok('that login reads confirmed') : bad('that login reads unconfirmed');
+    $alertsBefore = Capsule::table('mod_vpnhood_iap_log')->where('action', 'alert')->where('response', 'like', '%with no contact address%')->count();
+    $record = makeRecord((string) $contactUser['external_uid'], "itest-contact-$marker");
+    $result = (new EntitlementService($repo))->redeem($app, $record, $repo->getUser((int) $contactUser['id']), new AttachStoreAdapter($record));
+    $orderId = (int) Capsule::table('mod_vpnhood_iap_purchases')->where('purchase_key', $record->purchaseKey)->value('whmcs_order_id');
+    if ($orderId > 0) {
+        $createdOrderIds[] = $orderId;
+    }
+    $newClientId = (int) ($repo->getUser((int) $contactUser['id'])['client_id'] ?? 0);
+    if ($newClientId > 0 && $newClientId !== $contactClientId) {
+        $clientIds[] = $newClientId;
+    }
+    ($result['state'] ?? '') === 'provisioned' && $newClientId > 0 && $newClientId !== $contactClientId
+        ? ok('an account whose owner signs in with another address is not joined: the purchase gets a new client')
+        : bad('the contact-address purchase went wrong: ' . json_encode([$result['state'] ?? null, $newClientId]));
+    $newOwner = $newClientId > 0 ? $repo->clientOwnerUser($newClientId) : null;
+    $newOwner !== null && IapRepository::sameAddress((string) $newOwner->email, $contactEmail) && $newOwner->emailVerified()
+        ? ok('…under a login with the address, confirmed') : bad('the new client\'s owner is not a confirmed login with the address');
     (string) Capsule::table('tblclients')->where('id', $newClientId)->value('email') === ''
-        ? ok('the new account has no contact address of its own (another account uses it)')
-        : bad('the new account took a contact address');
+        ? ok('the new client has no contact address') : bad('the new client took a contact address');
+    $refused = localAPI('UpdateClient', ['clientid' => $newClientId, 'email' => $contactEmail, 'skipvalidation' => true]);
+    ($refused['result'] ?? '') !== 'success'
+        ? ok('WHMCS refuses it the proven address while another client uses it (' . ($refused['message'] ?? '') . ')')
+        : bad('WHMCS gave the new client a contact address another client uses');
+    $mailed = localAPI('SendEmail', ['messagename' => 'Client Signup Email', 'id' => $newClientId]);
+    ($mailed['result'] ?? '') !== 'success'
+        ? ok('WHMCS mails nothing to a client with no contact address (' . ($mailed['message'] ?? '') . ')')
+        : bad('WHMCS mailed a client with no contact address');
+    Capsule::table('mod_vpnhood_iap_log')->where('action', 'alert')->where('response', 'like', '%with no contact address%')->count() > $alertsBefore
+        ? ok('…and the module alerts an administrator') : bad('no alert for the client with no contact address');
     User::find(loginOf($ownerEmail)->id)->verifyPassword($ownerPassword)
         && (string) Capsule::table('tblclients')->where('id', $contactClientId)->value('email') === $contactEmail
-        ? ok('the other account is untouched') : bad('the other account was changed');
+        ? ok('the other client is untouched') : bad('the other client was changed');
 
-    // -- 6. a login with the address that owns no account --------------------------------------------
+    // -- 7. a login with the address that owns no account, and a purchase whose account step fails ---
     $loneEmail = "attach-lone-$marker@vpnhood.test";
     $lonePassword = newPassword('Ax');
     $added = localAPI('AddUser', ['firstname' => 'Attach', 'lastname' => 'Lone', 'email' => $loneEmail, 'password2' => $lonePassword]);
@@ -563,14 +680,21 @@ try {
         'email_verified_claim' => 0, 'client_id' => null, 'external_uid' => IapRepository::uuidV4(),
         'created_at' => $now, 'updated_at' => $now,
     ]);
+    $unvouched = $repo->getUser($unvouchedId);
+    $record = makeRecord((string) $unvouched['external_uid'], "itest-parked-$marker");
     try {
-        $accounts->loginForNewClient($repo, $repo->getUser($unvouchedId), $loneEmail);
-        bad('a new account was offered under that login for an app account nothing vouches for');
-    } catch (\RuntimeException) {
-        User::find($loneId)->verifyPassword($lonePassword)
-            ? ok('an app account no Google or Apple sign-in vouches for gets no account under it, and secures nothing')
-            : bad('an unvouched app account secured the login');
+        (new EntitlementService($repo))->redeem($app, $record, $unvouched, new AttachStoreAdapter($record));
+        bad('a purchase whose account could not be settled went through');
+    } catch (ApiException $e) {
+        $parked = (array) Capsule::table('mod_vpnhood_iap_purchases')->where('purchase_key', $record->purchaseKey)->first(['status', 'last_error', 'whmcs_order_id']);
+        $e->getHttpStatus() === 502 && $e->getErrorCode() === 'provisioning_failed'
+            && ($parked['status'] ?? '') === 'pending' && str_starts_with((string) ($parked['last_error'] ?? ''), "the buyer's WHMCS account")
+            && empty($parked['whmcs_order_id'])
+            ? ok('a purchase whose account step fails is parked with a note, no order, and answers 502 provisioning_failed')
+            : bad('the failed account step was not parked: ' . $e->getHttpStatus() . ' ' . $e->getErrorCode() . ' ' . json_encode($parked));
     }
+    User::find($loneId)->verifyPassword($lonePassword)
+        ? ok('…and an app account no Google or Apple sign-in vouches for secures nothing') : bad('an unvouched app account secured the login');
     $loneUser = $repo->findOrCreateUser('google', "$marker-lone", $loneEmail, true, 'Lone Buyer');
     $accounts->attachIdentity($repo, $loneUser, $loneEmail) === null ? ok('a login that owns no account joins nothing') : bad('a login that owns no account was joined');
     $lone = $accounts->loginForNewClient($repo, $loneUser, $loneEmail);
@@ -583,8 +707,8 @@ try {
     !User::find($loneId)->verifyPassword($lonePassword) && User::find($loneId)->emailVerified()
         ? ok('that login\'s old password is gone and its address reads confirmed') : bad('that login was not secured');
 
-    // -- 7. the app's password form ------------------------------------------------------------------
-    // an account a Google sign-in joined, by an earlier version, while its owner never confirmed
+    // -- 8. the password form's refusal ------------------------------------------------------------
+    // an account a Google sign-in of the owner's own address joined (an earlier version) while the owner never confirmed
     $formEmail = "attach-form-$marker@vpnhood.test";
     $formPassword = newPassword('Af');
     $formClientId = makeClient($formEmail, $formPassword, 'Form', $clientIds);
@@ -598,47 +722,98 @@ try {
             ? ok('the password form refuses an account a Google sign-in joined while its owner never confirmed (403 no_account)')
             : bad('unsecured owner → ' . $e->getHttpStatus() . ' ' . $e->getErrorCode());
     }
-    !Capsule::table('mod_vpnhood_iap_identities')->where('provider', 'whmcs')->where('provider_subject', (string) loginOf($formEmail)->id)->exists()
-        ? ok('…before joining anything to it') : bad('the refused password sign-in was joined to the account');
+    $form = loginOf($formEmail);
+    !$form->verifyPassword($formPassword) && $form->emailVerified()
+        && !Capsule::table('mod_vpnhood_iap_identities')->where('provider', 'whmcs')->where('provider_subject', (string) $form->id)->exists()
+        ? ok('…and, as that sign-in vouches for the owner\'s address, secures the login, joining nothing')
+        : bad('the refusal left the vouched-for login as it was, or joined the password');
+    // an account whose owner login has another address than its Google sign-in: nothing can secure it
     $farEmail = "attach-far-$marker@vpnhood.test";
-    $farClientId = makeClient("attach-far-owner-$marker@vpnhood.test", newPassword('Ag'), 'Far', $clientIds);
+    $farOwnerEmail = "attach-far-owner-$marker@vpnhood.test";
+    $farClientId = makeClient($farOwnerEmail, newPassword('Ag'), 'Far', $clientIds);
     $farAccount = $repo->findOrCreateUser('google', "$marker-far", $farEmail, true, 'Far Buyer');
     $repo->linkUserClient((int) $farAccount['id'], $farClientId);
     $farPassword = newPassword('Ah');
     $added = localAPI('AddUser', ['firstname' => 'Attach', 'lastname' => 'Far', 'email' => $farEmail, 'password2' => $farPassword]);
     $loginIds[] = (int) ($added['user_id'] ?? 0);
     User::find((int) ($added['user_id'] ?? 0))?->setEmailVerificationCompleted();
-    try {
-        $passwords->signInToModuleAccount($passwords->signInWithPassword($farEmail, $farPassword, 'com.vpnhood.test')['whmcsUser']);
-        bad('the password form reached an account whose owner never confirmed their address');
-    } catch (ApiException $e) {
-        $e->getHttpStatus() === 403 && $e->getErrorCode() === 'no_account'
-            ? ok('the password form refuses a way into an account whose owner never confirmed (403 no_account)')
-            : bad('unconfirmed account owner → ' . $e->getHttpStatus() . ' ' . $e->getErrorCode());
+    $confirmations = fn () => count(array_filter(mailedSubjects($farOwnerEmail), fn ($subject) => stripos($subject, 'verification') !== false));
+    $confirmationsBefore = $confirmations();
+    foreach ([1, 2] as $attempt) {
+        try {
+            $passwords->signInToModuleAccount($passwords->signInWithPassword($farEmail, $farPassword, 'com.vpnhood.test')['whmcsUser']);
+            bad('the password form reached an account whose owner never confirmed their address');
+        } catch (ApiException $e) {
+            $e->getHttpStatus() === 403 && $e->getErrorCode() === 'no_account'
+                ? ok("the password form refuses a way into an account whose owner never confirmed (attempt $attempt)")
+                : bad('unconfirmed account owner → ' . $e->getHttpStatus() . ' ' . $e->getErrorCode());
+        }
     }
+    sleep(2);
+    $confirmations() === $confirmationsBefore + 1
+        ? ok('…and WHMCS mails its confirmation link to the owner\'s address once, not again within 15 minutes')
+        : bad('confirmation links mailed: ' . ($confirmations() - $confirmationsBefore));
+    User::find((int) $repo->clientOwnerUser($farClientId)->id)->emailVerified()
+        ? bad('the owner of another address was marked confirmed') : ok('the owner of another address is not marked confirmed');
 
-    // -- 8. accounts an older version held ----------------------------------------------------------
+    // -- 9. the upgrade command -----------------------------------------------------------------------
     $flaggedEmail = "attach-flagged-$marker@vpnhood.test";
     $flaggedPassword = newPassword('Ai');
     $flaggedClientId = makeClient($flaggedEmail, $flaggedPassword, 'Flagged', $clientIds);
-    $flaggedId = (int) Capsule::table('mod_vpnhood_iap_users')->insertGetId([
-        'provider' => 'google', 'provider_subject' => "$marker-flagged", 'email' => $flaggedEmail,
-        'email_verified_claim' => 1, 'requires_email_verification' => 1, 'client_id' => $flaggedClientId,
-        'external_uid' => IapRepository::uuidV4(), 'created_at' => $now, 'updated_at' => $now,
-    ]);
-    $accounts->secureAccountsFromEarlierVersions($repo) >= 2 ? ok('the accounts earlier versions left are brought over') : bad('the accounts earlier versions left were not brought over');
-    (int) Capsule::table('mod_vpnhood_iap_users')->where('id', $flaggedId)->value('requires_email_verification') === 0
-        ? ok('its flag is cleared') : bad('its flag is still set');
-    $flagged = loginOf($flaggedEmail);
-    !$flagged->verifyPassword($flaggedPassword) && $flagged->emailVerified()
-        ? ok('its owner login is secured') : bad('its owner login was left as it was');
-    $form = loginOf($formEmail);
-    !$form->verifyPassword($formPassword) && $form->emailVerified()
-        ? ok('the owner a Google sign-in vouched for (section 7) is secured too, so the password form never meets it again')
-        : bad('the owner a Google sign-in vouched for was left as it was');
-    $accounts->secureAccountsFromEarlierVersions($repo) === 0 ? ok('a second run finds nothing') : bad('a second run found accounts to bring over');
+    $flagged = $repo->findOrCreateUser('google', "$marker-flagged", $flaggedEmail, true, 'Flagged');
+    Capsule::table('mod_vpnhood_iap_users')->where('id', (int) $flagged['id'])
+        ->update(['client_id' => $flaggedClientId, 'requires_email_verification' => 1]);
+    $mismatchEmail = "attach-mismatch-$marker@vpnhood.test";
+    $mismatchPassword = newPassword('Aj');
+    $mismatchClientId = makeClient($mismatchEmail, $mismatchPassword, 'Mismatch', $clientIds);
+    $mismatch = $repo->findOrCreateUser('google', "$marker-mismatch", "attach-mismatch-other-$marker@vpnhood.test", true, 'Mismatch');
+    Capsule::table('mod_vpnhood_iap_users')->where('id', (int) $mismatch['id'])
+        ->update(['client_id' => $mismatchClientId, 'requires_email_verification' => 1]);
+    $vouchedEmail = "attach-vouched-$marker@vpnhood.test";
+    $vouchedPassword = newPassword('Ak');
+    $vouchedClientId = makeClient($vouchedEmail, $vouchedPassword, 'Vouched', $clientIds);
+    $vouched = $repo->findOrCreateUser('google', "$marker-vouched", $vouchedEmail, true, 'Vouched');
+    $repo->linkUserClient((int) $vouched['id'], $vouchedClientId);
+    $accounts->secureAccountsFromEarlierVersions($repo) >= 2 ? ok('the upgrade command secures what earlier versions left') : bad('the upgrade command secured too little');
+    !loginOf($flaggedEmail)->verifyPassword($flaggedPassword) && loginOf($flaggedEmail)->emailVerified()
+        ? ok('a held account whose Google sign-in reports the owner\'s address: its login is secured') : bad('the held account\'s login was left as it was');
+    loginOf($mismatchEmail)->verifyPassword($mismatchPassword) && !loginOf($mismatchEmail)->emailVerified()
+        ? ok('a held account whose owner has another address: its login is left as it is') : bad('the command secured a login nothing proves');
+    Capsule::table('mod_vpnhood_iap_users')->whereIn('id', [(int) $flagged['id'], (int) $mismatch['id']])->where('requires_email_verification', 1)->count() === 0
+        ? ok('both flags are cleared') : bad('a flag is still set');
+    !loginOf($vouchedEmail)->verifyPassword($vouchedPassword) && loginOf($vouchedEmail)->emailVerified()
+        ? ok('an account a Google sign-in of the owner\'s address joined: its login is secured') : bad('the vouched-for login was left as it was');
+    $accounts->secureAccountsFromEarlierVersions($repo) === 0 ? ok('a second run finds nothing') : bad('a second run found logins to secure');
+
+    // -- 10. one address comparison; the address confirmed last ---------------------------------------
+    IapRepository::sameAddress('A.B@Example.test', 'a.b@example.TEST') && !IapRepository::sameAddress('a+tag@example.test', 'a@example.test')
+        && !IapRepository::sameAddress('josé@example.test', 'jose@example.test') && IapRepository::sameAddress('JOSÉ@example.test', 'josé@example.test')
+        ? ok('addresses compare case-blind, otherwise exactly (plus-tags and accents distinct)') : bad('the address comparison is not as agreed');
+    $accentEmail = "attach-jose-$marker@vpnhood.test";
+    makeClient($accentEmail, newPassword('Aq'), 'Accent', $clientIds);
+    $accounts->loginFor("attach-josé-$marker@vpnhood.test") === null && $accounts->loginFor("attach-jose+tag-$marker@vpnhood.test") === null
+        && $accounts->loginFor(strtoupper($accentEmail)) !== null
+        ? ok('a login is found by its own address only, though the database folds accents') : bad('a login was found by another address');
+    $failEmail = "attach-fail-$marker@vpnhood.test";
+    $failPassword = newPassword('Ay');
+    $failClientId = makeClient($failEmail, $failPassword, 'Fail', $clientIds);
+    $failing = new class extends AccountService {
+        protected function mailPasswordReset(User $login): void
+        {
+            throw new \RuntimeException('the mail did not go out');
+        }
+    };
+    try {
+        $failing->secureLogin($repo, loginOf($failEmail), $failClientId, null);
+        bad('securing went through although a step failed');
+    } catch (\RuntimeException) {
+        !loginOf($failEmail)->verifyPassword($failPassword) && !loginOf($failEmail)->emailVerified()
+            ? ok('a step that fails leaves the address unconfirmed (the password already replaced)') : bad('a failed step still marked the address confirmed');
+    }
+    $accounts->secureLogin($repo, loginOf($failEmail), $failClientId, null) && loginOf($failEmail)->emailVerified()
+        ? ok('…so the next attach runs the steps again and confirms it') : bad('the retry did not secure the login');
 } catch (Throwable $e) {
-    bad('exception: ' . get_class($e) . ': ' . $e->getMessage());
+    bad('exception: ' . get_class($e) . ': ' . $e->getMessage() . ' @' . basename($e->getFile()) . ':' . $e->getLine());
 } finally {
     foreach ($createdOrderIds as $orderId) {
         $serviceId = (int) (one($db, 'SELECT id FROM tblhosting WHERE orderid=?', [$orderId])['id'] ?? 0);
@@ -651,14 +826,23 @@ try {
     $moduleUserIds = Capsule::table('mod_vpnhood_iap_identities')->where('provider_subject', 'like', "$marker%")->pluck('user_id')->all();
     $moduleUserIds = array_merge($moduleUserIds, Capsule::table('mod_vpnhood_iap_users')
         ->where('provider_subject', 'like', "$marker%")->orWhereIn('client_id', $clientIds ?: [0])->pluck('id')->all());
+    $loginSubjects = array_map('strval', Capsule::table('tblusers_clients')->whereIn('client_id', $clientIds ?: [0])->pluck('auth_user_id')->all());
+    $moduleUserIds = array_merge($moduleUserIds, Capsule::table('mod_vpnhood_iap_identities')->where('provider', 'whmcs')
+        ->whereIn('provider_subject', $loginSubjects ?: ['-'])->pluck('user_id')->all());
     if ($moduleUserIds !== []) {
         Capsule::table('mod_vpnhood_iap_sessions')->whereIn('user_id', $moduleUserIds)->delete();
+        Capsule::table('mod_vpnhood_iap_restore_credentials')->whereIn('user_id', $moduleUserIds)->delete();
+        Capsule::table('mod_vpnhood_iap_restore_challenges')->whereIn('user_id', $moduleUserIds)->delete();
         Capsule::table('mod_vpnhood_iap_identities')->whereIn('user_id', $moduleUserIds)->delete();
         Capsule::table('mod_vpnhood_iap_users')->whereIn('id', $moduleUserIds)->delete();
     }
+    Capsule::table('mod_vpnhood_iap_restore_credentials')->where('credential_id', 'like', "$marker-%")->delete();
+    Capsule::table('mod_vpnhood_iap_login_challenges')->where('token_hash', hash('sha256', "$marker-challenge"))->delete();
+    Capsule::table('tblauthn_account_links')->where('remote_user_id', "stranger-$marker")->delete();
     Capsule::table('mod_vpnhood_iap_purchases')->where('app_id', $appId)->delete();
     Capsule::table('mod_vpnhood_iap_products')->where('app_id', $appId)->delete();
     Capsule::table('mod_vpnhood_iap_apps')->where('id', $appId)->delete();
+    Capsule::table('tbluser_invites')->whereIn('client_id', $clientIds ?: [0])->delete();
     foreach ($clientIds as $clientId) {
         $deleted = localAPI('DeleteClient', ['clientid' => $clientId, 'deleteusers' => true]);
         ($deleted['result'] ?? '') === 'success' ? null : bad("cleanup: client $clientId: " . json_encode($deleted));
@@ -673,7 +857,7 @@ try {
     // our own API calls must not push later suites into the per-address limit
     Capsule::table('mod_vpnhood_iap_log')->whereIn('action', ['POST /auth/sessions', 'GET /account'])
         ->where('created_at', '>=', $testStart)->delete();
-    ok('fixtures cleaned up (order terminated + deleted, throwaway clients and logins removed)');
+    ok('fixtures cleaned up (orders terminated + deleted, throwaway clients and logins removed)');
 }
 
 finish();

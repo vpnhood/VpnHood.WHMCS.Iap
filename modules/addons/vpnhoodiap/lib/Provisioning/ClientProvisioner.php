@@ -92,11 +92,12 @@ class ClientProvisioner
     /**
      * A new client for an address its identity provider proved, owned by the login with
      * that address: the given one (an existing login that owns no client, secured by the
-     * caller), or a new one WHMCS makes with the client. WHMCS refuses a contact address
-     * another client already uses, which happens when that client's owner login has
-     * another address (so the address proved nothing about it, and it is not attached):
-     * then the new client is made under the buyer's own login with no contact address of
-     * its own, WHMCS's mail to the person going to the login's address.
+     * caller), or a new one WHMCS makes with the client. WHMCS keeps a contact address to
+     * one client (its API and its model refuse a second), and another client may use this
+     * one while its owner login has another address (so the address proved nothing about
+     * it, and it is not attached): then the new client is made under the buyer's own login
+     * with no contact address, and WHMCS mails it nothing until an administrator settles
+     * which client keeps the address (the caller alerts).
      *
      * @param ?string $language the website language of the app the person uses (languageFor), which
      *                          the mail WHMCS sends them follows; null leaves the install's default
@@ -116,7 +117,8 @@ class ClientProvisioner
         if ($language !== null) {
             $client['language'] = $language;
         }
-        $contactTaken = Capsule::table('tblclients')->whereRaw('LOWER(email) = ?', [strtolower(trim($email))])->exists();
+        // asked the way WHMCS's own uniqueness check compares: through the database's collation
+        $contactTaken = Capsule::table('tblclients')->whereRaw('LOWER(email) = ?', [mb_strtolower(trim($email), 'UTF-8')])->exists();
 
         self::$mailboxProvenByIdp = trim($email);
         try {
@@ -143,7 +145,7 @@ class ClientProvisioner
         // The IdP already proved mailbox ownership (email_verified claim gates
         // sign-in), so mark the WHMCS-side verification complete.
         try {
-            $user = $owner ?? \WHMCS\User\User::whereRaw('LOWER(email) = ?', [strtolower(trim($email))])->first();
+            $user = $owner ?? (new AccountService())->loginFor($email);
             $user?->setEmailVerificationCompleted();
         } catch (\Throwable $e) {
             // tolerated — the fallback below is what makes it safe

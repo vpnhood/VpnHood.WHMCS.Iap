@@ -386,6 +386,12 @@ class AccountDeletionService
         return "deleted-$clientId@anonymized.invalid";
     }
 
+    /** Whether the address is one a deletion left in place of a person's (a client's or a login's). */
+    public static function isPlaceholderAddress(string $email): bool
+    {
+        return str_ends_with(strtolower(trim($email)), '@anonymized.invalid');
+    }
+
     private static function loginPlaceholder(int $loginId): string
     {
         return "deleted-user-$loginId@anonymized.invalid";
