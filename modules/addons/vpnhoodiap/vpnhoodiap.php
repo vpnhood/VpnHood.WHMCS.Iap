@@ -665,12 +665,56 @@ function vpnhoodiap_assertCsrf(): void
 function vpnhoodiap_clientarea(array $vars): array
 {
     $action = (string) ($_REQUEST['action'] ?? '');
+
+    // a held account's codes and deletion wait for its owner to confirm the address, whatever let the
+    // request reach this far: checked before any action is taken
+    if ($action !== '' && $action !== 'verify-email' && vpnhoodiap_clientareaHeld()) {
+        return vpnhoodiap_clientareaVerifyEmail();
+    }
+
     if ($action === 'delete-account') {
         return vpnhoodiap_clientareaDeleteAccount();
     }
     return $action === 'codes'
         ? vpnhoodiap_clientareaCodes()
         : vpnhoodiap_clientareaVerifyEmail();
+}
+
+/** Whether the signed-in client's account is held until its owner confirms the address. */
+function vpnhoodiap_clientareaHeld(): bool
+{
+    require_once __DIR__ . '/lib/IapRepository.php';
+
+    $clientId = (int) ($_SESSION['uid'] ?? 0);
+    if ($clientId <= 0) {
+        return false;
+    }
+
+    $repo = new \WHMCS\Module\Addon\VpnHoodIap\IapRepository();
+
+    return $repo->clientRequiresEmailVerification($clientId) && !$repo->isClientOwnerVerified($clientId);
+}
+
+/** The activity log line each sent link leaves: one every five minutes per client and five a day, counted from it. */
+function vpnhoodiap_resendLogLine(): string
+{
+    return 'VpnHood! IAP: a fresh confirmation link was sent to the account owner';
+}
+
+/** Why the page can't send a fresh link now, or '' when it can: 'recent' (within five minutes), 'daily' (five sent). */
+function vpnhoodiap_resendRefusal(int $clientId): string
+{
+    $sentSince = fn (int $seconds): int => Capsule::table('tblactivitylog')
+        ->where('userid', $clientId)
+        ->where('description', vpnhoodiap_resendLogLine())
+        ->where('date', '>=', date('Y-m-d H:i:s', time() - $seconds))
+        ->count();
+
+    if ($sentSince(300) > 0) {
+        return 'recent';
+    }
+
+    return $sentSince(86400) >= 5 ? 'daily' : '';
 }
 
 /**
@@ -801,10 +845,19 @@ function vpnhoodiap_clientareaVerifyEmail(): array
     $owner = $clientId > 0 ? (new \WHMCS\Module\Addon\VpnHoodIap\IapRepository())->clientOwnerUser($clientId) : null;
     $email = $owner !== null ? (string) $owner->email : '';
     $sent = false;
+    $refused = '';
 
     if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['do'] ?? '') === 'resend' && $email !== '') {
-        $sent = (new \WHMCS\Module\Addon\VpnHoodIap\Provisioning\AccountService())
-            ->sendVerificationEmail($email);
+        $refused = vpnhoodiap_resendRefusal($clientId);
+        if ($refused === '') {
+            $sent = (new \WHMCS\Module\Addon\VpnHoodIap\Provisioning\AccountService())
+                ->sendVerificationEmail($email);
+            if ($sent) {
+                logActivity(vpnhoodiap_resendLogLine(), $clientId);
+            }
+        } else {
+            logModuleCall('vpnhoodiap', 'resendRefused', (string) $clientId, $refused, '');
+        }
     }
 
     return [
@@ -815,6 +868,7 @@ function vpnhoodiap_clientareaVerifyEmail(): array
         'vars'         => [
             'email'    => $email,
             'resent'   => $sent,
+            'refused'  => $refused,
             'attempted' => $_SERVER['REQUEST_METHOD'] === 'POST',
         ],
     ];

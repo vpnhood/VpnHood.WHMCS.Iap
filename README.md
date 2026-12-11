@@ -139,7 +139,11 @@ Everything extracts at the WHMCS root.
   held up. While shut, the account reaches only the confirmation page (`index.php?m=vpnhoodiap`
   itself), logout, a password reset and WHMCS's own verification link, read from what WHMCS
   serves, never from text in the URL; the codes and deletion pages open once the owner
-  confirms.
+  confirms. The gate also runs as WHMCS loads its hooks, before a page's own code (the store's
+  product page prints a code for an XMLHttpRequest, dl.php serves invoices, this addon's forms
+  act before any client-area hook), and the client-area dispatcher checks it again before any
+  action. Its resend sends a fresh link at most every five minutes and five a day per client;
+  WHMCS's own banner button, whose route the gate holds, is hidden for a held account.
 - The bookkeeping gateway `vpnhoodiappay` (*In-App Purchase*): the addon registers it
   itself and keeps it off the order form, so there is nothing to activate.
 - Products for each sellable plan, using `vpnhoodstore` (hub) or `vpnhoodpartner`

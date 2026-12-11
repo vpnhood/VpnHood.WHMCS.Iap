@@ -65,8 +65,89 @@ function vpnhoodiap_gateAllowsCurrentPage(string $filename): bool
         return true;
     }
 
-    return str_starts_with($route, '/user/verify/');
+    // WHMCS's own verification link: /user/verify/<token>, one token and nothing after it
+    return preg_match('~^/user/verify/[A-Za-z0-9_-]+$~', $route) === 1;
 }
+
+/**
+ * Whether the gate holds this client now: a purchase attached its account to a client that
+ * already existed, and the account's owner has not confirmed the address. Looked up once a request.
+ */
+function vpnhoodiap_gateHolds(int $clientId): bool
+{
+    static $held = [];
+    if ($clientId <= 0) {
+        return false;
+    }
+
+    if (!array_key_exists($clientId, $held)) {
+        $repo = new IapRepository();
+        $held[$clientId] = $repo->clientRequiresEmailVerification($clientId) && !$repo->isClientOwnerVerified($clientId);
+    }
+
+    return $held[$clientId];
+}
+
+/** The gate page, absolute: the confirmation page of this module. */
+function vpnhoodiap_gateUrl(): string
+{
+    $systemUrl = (string) Capsule::table('tblconfiguration')->where('setting', 'SystemURL')->value('value');
+
+    return rtrim($systemUrl, '/') . '/index.php?m=vpnhoodiap&action=verify-email';
+}
+
+/**
+ * The gate before the page runs: where a held account's request goes instead, or '' to let it
+ * through. WHMCS's own scripts act before ClientAreaPage fires: the store's product page prints an
+ * access code (or a reseller's CSV) for an XMLHttpRequest and exits, dl.php serves invoices, this
+ * addon's forms act. So a held account asking for one of WHMCS's scripts in its root folder is sent
+ * to the gate page as WHMCS loads this file, unless the page is one the gate leaves open. Scripts
+ * outside the root folder (callbacks, the module's own API, single sign-on) are never held.
+ */
+function vpnhoodiap_loadTimeHoldUrl(): string
+{
+    if (defined('ADMINAREA') || empty($_SERVER['REQUEST_METHOD']) || !vpnhoodiap_isRootScript()) {
+        return '';
+    }
+
+    $clientId = (int) ($_SESSION['uid'] ?? 0);
+    if ($clientId <= 0 || !IapRepository::isModuleActive()) {
+        return '';
+    }
+
+    if (vpnhoodiap_gateAllowsCurrentPage(basename((string) ($_SERVER['SCRIPT_NAME'] ?? ''), '.php'))) {
+        return '';
+    }
+
+    return vpnhoodiap_gateHolds($clientId) ? vpnhoodiap_gateUrl() : '';
+}
+
+/** Whether the request runs one of WHMCS's own scripts in its root folder (the pages a client browses). */
+function vpnhoodiap_isRootScript(): bool
+{
+    $script = (string) ($_SERVER['SCRIPT_FILENAME'] ?? '');
+    if ($script === '' || !defined('ROOTDIR')) {
+        return false;
+    }
+
+    $folder = realpath(dirname($script));
+
+    return $folder !== false && $folder === realpath((string) ROOTDIR);
+}
+
+try {
+    $vpnhoodiapHold = vpnhoodiap_loadTimeHoldUrl();
+    if ($vpnhoodiapHold !== '') {
+        header('Location: ' . $vpnhoodiapHold);
+        exit;
+    }
+} catch (\Throwable $e) {
+    // a gate that cannot read its own state must not lock anyone out; the hook below stands behind it
+    if (function_exists('logModuleCall')) {
+        logModuleCall('vpnhoodiap', 'hook.verifyGateLoad', (string) ($_SESSION['uid'] ?? ''), $e->getMessage(), '');
+    }
+}
+unset($vpnhoodiapHold);
 
 /**
  * The route WHMCS's front controller serves for this request: '' for index.php
@@ -118,14 +199,9 @@ add_hook('ClientAreaPage', 1, function (array $vars) {
             return [];
         }
 
-        $repo = new IapRepository();
-        if (!$repo->clientRequiresEmailVerification($clientId)) {
-            return [];
-        }
-
         // WHMCS's own per-user state of the account's owner is the authority on whether
         // the address is confirmed; the flag only says this account is subject to the gate.
-        if ($repo->isClientOwnerVerified($clientId)) {
+        if (!vpnhoodiap_gateHolds($clientId)) {
             return [];
         }
 
@@ -137,5 +213,23 @@ add_hook('ClientAreaPage', 1, function (array $vars) {
         // portal — fail open and leave a trail for the admin
         logModuleCall('vpnhoodiap', 'hook.verifyGate', (string) $clientId, $e->getMessage(), '');
         return [];
+    }
+});
+
+/**
+ * WHMCS's verification banner carries its own Resend button, which posts to a WHMCS route the gate
+ * holds: for a held account it is hidden, and the gate page's own resend (with its limits) is the one.
+ */
+add_hook('ClientAreaFooterOutput', 1, function (array $vars) {
+    try {
+        if (empty($vars['showEmailVerificationBanner']) || !vpnhoodiap_gateHolds((int) ($_SESSION['uid'] ?? 0))) {
+            return '';
+        }
+
+        return '<script>(function(){var r=document.querySelectorAll('
+            . '".verification-banner #btnResendVerificationEmail,.verification-banner .btn-resend-verify-email");'
+            . 'for(var i=0;i<r.length;i++){r[i].style.display="none";}})();</script>';
+    } catch (\Throwable $e) {
+        return '';
     }
 });

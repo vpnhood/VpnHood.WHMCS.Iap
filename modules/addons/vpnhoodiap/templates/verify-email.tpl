@@ -10,7 +10,17 @@
     <h2 class="card-title">Confirm your email address</h2>
 
     {if $attempted}
-      {if $resent}
+      {if $refused == 'recent'}
+        <div class="alert alert-info" role="alert">
+          We sent you a link a few minutes ago. Please give it five minutes to arrive, and
+          <strong>check your spam or junk folder</strong>, before asking for another.
+        </div>
+      {elseif $refused == 'daily'}
+        <div class="alert alert-info" role="alert">
+          We have sent you several links today. Please use the newest one, or ask for
+          another tomorrow.
+        </div>
+      {elseif $resent}
         <div class="alert alert-success" role="alert">
           A new confirmation link is on its way to <strong>{$email|escape}</strong>.
           It is valid for 60 minutes.
