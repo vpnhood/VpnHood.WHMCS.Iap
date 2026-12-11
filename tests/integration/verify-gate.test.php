@@ -188,6 +188,16 @@ try {
         ? ok('this addon\'s API (not a root script) is never held') : bad('this addon\'s API was held');
     loadTimeHold('GET', '/clientarea.php', $okId) === '' ? ok('an account nobody holds passes') : bad('an account nobody holds was held');
 
+    // WHMCS's banner button is hidden for the held account (the footer hook, fired as WHMCS fires it)
+    $saved = $_SESSION['uid'] ?? null;
+    $_SESSION['uid'] = $heldId;
+    $footer = implode('', array_filter((array) run_hook('ClientAreaFooterOutput', ['showEmailVerificationBanner' => true]), 'is_string'));
+    str_contains($footer, '.verification-banner #btnResendVerificationEmail') ? ok('the banner\'s Resend is hidden for a held account') : bad('the banner\'s Resend is not hidden for a held account');
+    $_SESSION['uid'] = $okId;
+    $footer = implode('', array_filter((array) run_hook('ClientAreaFooterOutput', ['showEmailVerificationBanner' => true]), 'is_string'));
+    str_contains($footer, '.verification-banner #btnResendVerificationEmail') ? bad('the banner\'s Resend is hidden for an account nobody holds') : ok('the banner\'s Resend stays for an account nobody holds');
+    $_SESSION['uid'] = $saved;
+
     // the client-area dispatcher checks the hold before any action
     $saved = [$_REQUEST, $_SESSION['uid'] ?? null, $_SERVER['REQUEST_METHOD'] ?? null];
     $_REQUEST = ['action' => 'codes'];

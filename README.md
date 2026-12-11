@@ -143,7 +143,8 @@ Everything extracts at the WHMCS root.
   product page prints a code for an XMLHttpRequest, dl.php serves invoices, this addon's forms
   act before any client-area hook), and the client-area dispatcher checks it again before any
   action. Its resend sends a fresh link at most every five minutes and five a day per client;
-  WHMCS's own banner button, whose route the gate holds, is hidden for a held account.
+  WHMCS's own banner button, whose route the gate holds, is hidden for a held account while the
+  addon is active.
 - The bookkeeping gateway `vpnhoodiappay` (*In-App Purchase*): the addon registers it
   itself and keeps it off the order form, so there is nothing to activate.
 - Products for each sellable plan, using `vpnhoodstore` (hub) or `vpnhoodpartner`

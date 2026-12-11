@@ -222,7 +222,9 @@ add_hook('ClientAreaPage', 1, function (array $vars) {
  */
 add_hook('ClientAreaFooterOutput', 1, function (array $vars) {
     try {
-        if (empty($vars['showEmailVerificationBanner']) || !vpnhoodiap_gateHolds((int) ($_SESSION['uid'] ?? 0))) {
+        // with the addon off its confirmation page is gone, so WHMCS's own button must stay, whatever flag survives
+        if (empty($vars['showEmailVerificationBanner']) || !IapRepository::isModuleActive()
+            || !vpnhoodiap_gateHolds((int) ($_SESSION['uid'] ?? 0))) {
             return '';
         }
 
