@@ -28,7 +28,12 @@
  *   9. the upgrade command (AccountService::secureAccountsFromEarlierVersions): the same address
  *      check before it secures;
  *  10. one address comparison (plus-tags and accents distinct), and the address confirmed last, so
- *      a failed step is retried.
+ *      a failed step is retried;
+ *  11. a binding to a closed client or a disputed one is dropped; securing re-checks the login under
+ *      the address lock; a contact address WHMCS refuses, or several clients to choose from, park
+ *      the purchase; a client with no owner row has no owner;
+ *  12. the upgrade closes to others the accounts of logins 1.8.24 and 1.8.25 secured, leaving their
+ *      password and confirmation, mailing nothing, and reporting per login what it removed.
  *
  * ⚠ Places THREE real orders on a vpnhoodstore product, as redeem.test.php does: their access
  * tokens are terminated and the orders deleted in cleanup. Product: env IAP_TEST_PID, else the
@@ -421,7 +426,7 @@ try {
     (int) $buyer['id'] === (int) $handle['id']
         ? ok('a Google sign-in with the address joins the app account the password sign-in made (that password sign-in still holds)')
         : bad('the Google sign-in made another account');
-    $buyerToken = (new SessionService($repo))->issue((int) $buyer['id'])['token'];
+    $buyerToken = (new SessionService($repo))->issue((int) $buyer['id'], null, $repo->identityId('google', "$marker-held"))['token'];
     $buyerSessionId = (int) Capsule::table('mod_vpnhood_iap_sessions')->where('token_hash', hash('sha256', $buyerToken))->value('id');
     $mailsBefore = count(mailedResetLinks($heldEmail));
     $record = makeRecord((string) $buyer['external_uid'], "itest-attach-$marker");
@@ -440,6 +445,10 @@ try {
         ? ok('the buying session stays open (the app reads the code it just bought)') : bad('the buying session was ended');
     !Capsule::table('mod_vpnhood_iap_sessions')->where('token_hash', hash('sha256', $strangerToken))->exists()
         ? ok('the password\'s session on that account is ended') : bad('the password\'s session survived');
+    $kept = Capsule::table('mod_vpnhood_iap_identities')->where('user_id', (int) $buyer['id'])->get(['provider', 'email']);
+    count($kept) === 1 && $kept[0]->provider === 'google' && IapRepository::sameAddress((string) $kept[0]->email, $heldEmail)
+        ? ok('the account keeps only its Google sign-in with the proven address: the stranger\'s password sign-in is gone')
+        : bad('the account kept other sign-ins: ' . json_encode($kept));
 
     $held = User::find($held->id);
     !$held->verifyPassword($heldPassword) ? ok('the old password no longer verifies') : bad('the old password still verifies');
@@ -524,17 +533,18 @@ try {
     $status === 200 && ($body['accessCodeInfo']['accessCode'] ?? '') === $appCode
         ? ok('the app reads the account and its code over the password session') : bad("GET /account answered $status without the code");
     $joined = $repo->findOrCreateUser('google', "$marker-app", $appEmail, true, 'App Buyer');
-    $googleToken = (new SessionService($repo))->issue((int) $joined['id'])['token'];
-    $googleSessionId = (int) Capsule::table('mod_vpnhood_iap_sessions')->where('token_hash', hash('sha256', $googleToken))->value('id');
-    $accounts->attachIdentity($repo, $joined, $appEmail, $googleSessionId) === $appClientId
+    $appSessionId = (int) Capsule::table('mod_vpnhood_iap_sessions')->where('token_hash', hash('sha256', $appToken))->value('id');
+    $accounts->attachIdentity($repo, $joined, $appEmail, $appSessionId) === $appClientId
         ? ok('a Google sign-in with the address joins that account, which keeps its client') : bad('the joined account lost its client');
+    $googleToken = (new SessionService($repo))->issue((int) $joined['id'], null, $repo->identityId('google', "$marker-app"))['token'];
     $appLogin = User::find($appLogin->id);
     !$appLogin->verifyPassword($appPassword) && $appLogin->emailVerified()
         ? ok('the Google sign-in secures the login') : bad('the Google sign-in left the login as it was');
     [$status] = apiJson('GET', '/account', null, $appToken);
-    $status === 401 ? ok('the password\'s app session is over') : bad("the password's app session still answers $status");
+    $status === 401 ? ok('the password\'s app session is over, though named as the attaching request\'s: a password never keeps one')
+        : bad("the password's app session still answers $status");
     [$status] = apiJson('GET', '/account', null, $googleToken);
-    $status === 200 ? ok('the session of the request that secured it still answers') : bad("the securing request's own session answers $status");
+    $status === 200 ? ok('the Google sign-in\'s own session answers') : bad("the Google sign-in's session answers $status");
     try {
         $passwords->signInWithPassword($appEmail, $appPassword, 'com.vpnhood.test');
         bad('the old password still signs in to the app');
@@ -739,22 +749,32 @@ try {
     User::find((int) ($added['user_id'] ?? 0))?->setEmailVerificationCompleted();
     $confirmations = fn () => count(array_filter(mailedSubjects($farOwnerEmail), fn ($subject) => stripos($subject, 'verification') !== false));
     $confirmationsBefore = $confirmations();
-    foreach ([1, 2] as $attempt) {
-        try {
-            $passwords->signInToModuleAccount($passwords->signInWithPassword($farEmail, $farPassword, 'com.vpnhood.test')['whmcsUser']);
-            bad('the password form reached an account whose owner never confirmed their address');
-        } catch (ApiException $e) {
-            $e->getHttpStatus() === 403 && $e->getErrorCode() === 'no_account'
-                ? ok("the password form refuses a way into an account whose owner never confirmed (attempt $attempt)")
-                : bad('unconfirmed account owner → ' . $e->getHttpStatus() . ' ' . $e->getErrorCode());
-        }
+    try {
+        $passwords->signInToModuleAccount($passwords->signInWithPassword($farEmail, $farPassword, 'com.vpnhood.test')['whmcsUser']);
+        bad('the password form reached a disputed binding');
+    } catch (ApiException $e) {
+        $e->getHttpStatus() === 403 && $e->getErrorCode() === 'no_account'
+            ? ok('the password form refuses a disputed binding (its owner signs in with another address)')
+            : bad('disputed binding → ' . $e->getHttpStatus() . ' ' . $e->getErrorCode());
+    }
+    loginOf($farOwnerEmail)->setEmailVerificationCompleted();
+    $farOwnerPassword = newPassword('Ad');
+    $farOwnerLogin = loginOf($farOwnerEmail);
+    $farOwnerLogin->updatePassword($farOwnerPassword);
+    $farOwnerLogin->save();
+    try {
+        $passwords->signInToModuleAccount($passwords->signInWithPassword($farOwnerEmail, $farOwnerPassword, 'com.vpnhood.test')['whmcsUser']);
+        bad('a confirmed owner of another mailbox reached the buyer\'s account by its password');
+    } catch (ApiException $e) {
+        $e->getHttpStatus() === 403 && $e->getErrorCode() === 'no_account'
+            ? ok('…even when its owner confirmed their own address')
+            : bad('disputed binding, confirmed owner → ' . $e->getHttpStatus() . ' ' . $e->getErrorCode());
     }
     sleep(2);
-    $confirmations() === $confirmationsBefore + 1
-        ? ok('…and WHMCS mails its confirmation link to the owner\'s address once, not again within 15 minutes')
-        : bad('confirmation links mailed: ' . ($confirmations() - $confirmationsBefore));
-    User::find((int) $repo->clientOwnerUser($farClientId)->id)->emailVerified()
-        ? bad('the owner of another address was marked confirmed') : ok('the owner of another address is not marked confirmed');
+    $confirmations() === $confirmationsBefore ? ok('…and nothing is mailed for it') : bad('a confirmation link was mailed for a disputed binding');
+    $accounts->attachIdentity($repo, $repo->getUser((int) $farAccount['id']), $farEmail) === null
+        && $repo->getUser((int) $farAccount['id'])['client_id'] === null
+        ? ok('the next Google sign-in or purchase takes the account off that client') : bad('a disputed binding was used');
 
     // -- 9. the upgrade command -----------------------------------------------------------------------
     $flaggedEmail = "attach-flagged-$marker@vpnhood.test";
@@ -774,7 +794,7 @@ try {
     $vouchedClientId = makeClient($vouchedEmail, $vouchedPassword, 'Vouched', $clientIds);
     $vouched = $repo->findOrCreateUser('google', "$marker-vouched", $vouchedEmail, true, 'Vouched');
     $repo->linkUserClient((int) $vouched['id'], $vouchedClientId);
-    $accounts->secureAccountsFromEarlierVersions($repo) >= 2 ? ok('the upgrade command secures what earlier versions left') : bad('the upgrade command secured too little');
+    $accounts->secureAccountsFromEarlierVersions($repo)['secured'] >= 2 ? ok('the upgrade command secures what earlier versions left') : bad('the upgrade command secured too little');
     !loginOf($flaggedEmail)->verifyPassword($flaggedPassword) && loginOf($flaggedEmail)->emailVerified()
         ? ok('a held account whose Google sign-in reports the owner\'s address: its login is secured') : bad('the held account\'s login was left as it was');
     loginOf($mismatchEmail)->verifyPassword($mismatchPassword) && !loginOf($mismatchEmail)->emailVerified()
@@ -783,7 +803,7 @@ try {
         ? ok('both flags are cleared') : bad('a flag is still set');
     !loginOf($vouchedEmail)->verifyPassword($vouchedPassword) && loginOf($vouchedEmail)->emailVerified()
         ? ok('an account a Google sign-in of the owner\'s address joined: its login is secured') : bad('the vouched-for login was left as it was');
-    $accounts->secureAccountsFromEarlierVersions($repo) === 0 ? ok('a second run finds nothing') : bad('a second run found logins to secure');
+    $accounts->secureAccountsFromEarlierVersions($repo)['secured'] === 0 ? ok('a second run finds nothing to secure') : bad('a second run found logins to secure');
 
     // -- 10. one address comparison; the address confirmed last ---------------------------------------
     IapRepository::sameAddress('A.B@Example.test', 'a.b@example.TEST') && !IapRepository::sameAddress('a+tag@example.test', 'a@example.test')
@@ -804,14 +824,124 @@ try {
         }
     };
     try {
-        $failing->secureLogin($repo, loginOf($failEmail), $failClientId, null);
+        $failing->secureLogin($repo, loginOf($failEmail), $failClientId, [], $failEmail);
         bad('securing went through although a step failed');
     } catch (\RuntimeException) {
         !loginOf($failEmail)->verifyPassword($failPassword) && !loginOf($failEmail)->emailVerified()
             ? ok('a step that fails leaves the address unconfirmed (the password already replaced)') : bad('a failed step still marked the address confirmed');
     }
-    $accounts->secureLogin($repo, loginOf($failEmail), $failClientId, null) && loginOf($failEmail)->emailVerified()
+    $accounts->secureLogin($repo, loginOf($failEmail), $failClientId, [], $failEmail) && loginOf($failEmail)->emailVerified()
         ? ok('…so the next attach runs the steps again and confirms it') : bad('the retry did not secure the login');
+
+    // -- 11. bindings, the re-check, the contact refusal, the ambiguous choice, a client with no owner --
+    $shutEmail = "attach-shut-$marker@vpnhood.test";
+    $shutClientId = makeClient($shutEmail, newPassword('Sa'), 'Shut', $clientIds);
+    loginOf($shutEmail)->setEmailVerificationCompleted();
+    $shutAccount = $repo->findOrCreateUser('google', "$marker-shut", $shutEmail, true, 'Shut');
+    $repo->linkUserClient((int) $shutAccount['id'], $shutClientId);
+    localAPI('CloseClient', ['clientid' => $shutClientId]);
+    $accounts->attachIdentity($repo, $shutAccount, $shutEmail) === null && $repo->getUser((int) $shutAccount['id'])['client_id'] === null
+        ? ok('an account bound to a closed client is taken off it and settled again') : bad('a closed client\'s binding was used');
+
+    $checkEmail = "attach-check-$marker@vpnhood.test";
+    $checkPassword = newPassword('Sb');
+    $checkClientId = makeClient($checkEmail, $checkPassword, 'Check', $clientIds);
+    foreach ([['attach-check-other-' . $marker . '@vpnhood.test', $checkClientId, 'another address'], [$checkEmail, $heldClientId, 'a client it does not own']] as [$address, $client, $what]) {
+        try {
+            $accounts->secureLogin($repo, loginOf($checkEmail), $client, [], $address);
+            bad("securing went ahead with $what");
+        } catch (\RuntimeException) {
+            loginOf($checkEmail)->verifyPassword($checkPassword) && !loginOf($checkEmail)->emailVerified()
+                ? ok("the re-check under the lock stops securing for $what before anything changes") : bad("securing with $what changed the login");
+        }
+    }
+
+    $dupEmail = "attach-dup-$marker@vpnhood.test";
+    $dupPassword = newPassword('Sc');
+    $dupClientId = makeClient($dupEmail, $dupPassword, 'Dup', $clientIds);
+    localAPI('UpdateClient', ['clientid' => $dupClientId, 'email' => "attach-dup-stranger-$marker@vpnhood.test", 'skipvalidation' => true]);
+    $holderClientId = makeClient("attach-dup-holder-$marker@vpnhood.test", newPassword('Sd'), 'Holder', $clientIds);
+    localAPI('UpdateClient', ['clientid' => $holderClientId, 'email' => $dupEmail, 'skipvalidation' => true]);
+    IapRepository::sameAddress((string) Capsule::table('tblclients')->where('id', $holderClientId)->value('email'), $dupEmail)
+        ? ok('premise: another client uses the buyer\'s address as its contact address') : bad('premise broken: the other client did not take the address');
+    $dupUser = $repo->findOrCreateUser('google', "$marker-dup", $dupEmail, true, 'Dup Buyer');
+    $record = makeRecord((string) $dupUser['external_uid'], "itest-dup-$marker");
+    try {
+        (new EntitlementService($repo))->redeem($app, $record, $repo->getUser((int) $dupUser['id']), new AttachStoreAdapter($record));
+        bad('a purchase went through though its account\'s contact address could not be the proven one');
+    } catch (ApiException $e) {
+        $parked = (array) Capsule::table('mod_vpnhood_iap_purchases')->where('purchase_key', $record->purchaseKey)->first(['status', 'whmcs_order_id']);
+        $e->getErrorCode() === 'provisioning_failed' && ($parked['status'] ?? '') === 'pending' && empty($parked['whmcs_order_id'])
+            && !loginOf($dupEmail)->emailVerified()
+            ? ok('a contact address WHMCS refuses parks the purchase, places no order (no code mail), and leaves the address unconfirmed for a retry')
+            : bad('the refused contact address did not park the purchase: ' . json_encode($parked));
+    }
+
+    $manyEmail = "attach-many-$marker@vpnhood.test";
+    $manyClientId = makeClient($manyEmail, newPassword('Se'), 'Many', $clientIds);
+    loginOf($manyEmail)->setEmailVerificationCompleted();
+    localAPI('UpdateClient', ['clientid' => $manyClientId, 'email' => "attach-many-a-$marker@vpnhood.test", 'skipvalidation' => true]);
+    $manySecond = localAPI('AddClient', ['firstname' => 'Attach', 'lastname' => 'ManyB', 'owner_user_id' => (int) loginOf($manyEmail)->id,
+        'email' => "attach-many-b-$marker@vpnhood.test", 'country' => 'US', 'skipvalidation' => true, 'noemail' => true]);
+    $clientIds[] = (int) ($manySecond['clientid'] ?? 0);
+    $manyUser = $repo->findOrCreateUser('google', "$marker-many", $manyEmail, true, 'Many Buyer');
+    $record = makeRecord((string) $manyUser['external_uid'], "itest-many-$marker");
+    try {
+        (new EntitlementService($repo))->redeem($app, $record, $repo->getUser((int) $manyUser['id']), new AttachStoreAdapter($record));
+        bad('a purchase took one of several clients the address picks none of');
+    } catch (ApiException $e) {
+        $parked = (array) Capsule::table('mod_vpnhood_iap_purchases')->where('purchase_key', $record->purchaseKey)->first(['status', 'last_error']);
+        ($parked['status'] ?? '') === 'pending' && str_contains((string) ($parked['last_error'] ?? ''), 'open clients')
+            ? ok('several open clients and none with the proven contact address: the purchase is parked as ambiguous')
+            : bad('the ambiguous choice was not parked: ' . json_encode($parked));
+    }
+
+    $orphanEmail = "attach-orphan-$marker@vpnhood.test";
+    $orphanClientId = makeClient($orphanEmail, newPassword('Sf'), 'Orphan', $clientIds);
+    $orphanLoginId = (int) loginOf($orphanEmail)->id;
+    $orphanAccount = $repo->findOrCreateUser('google', "$marker-orphan", $orphanEmail, true, 'Orphan');
+    $repo->linkUserClient((int) $orphanAccount['id'], $orphanClientId);
+    Capsule::table('tblusers_clients')->where('client_id', $orphanClientId)->delete();
+    $repo->clientOwnerUser($orphanClientId) === null && $accounts->attachIdentity($repo, $orphanAccount, $orphanEmail) === $orphanClientId
+        && !User::find($orphanLoginId)->emailVerified()
+        ? ok('a client with no owner row has no owner (no fallback to its contact address): its binding is used as it is, nothing secured')
+        : bad('a client with no owner row was treated as owned');
+    Capsule::table('tblusers_clients')->insert(['auth_user_id' => $orphanLoginId, 'client_id' => $orphanClientId, 'owner' => 1,
+        'created_at' => $now, 'updated_at' => $now]);
+
+    // -- 12. the accounts 1.8.24 and 1.8.25 secured without closing them to others ---------------------
+    $earlyEmail = "attach-early-$marker@vpnhood.test";
+    $earlyPassword = newPassword('Sg');
+    $earlyClientId = makeClient($earlyEmail, $earlyPassword, 'Early', $clientIds);
+    $early = loginOf($earlyEmail);
+    $early->setEmailVerificationCompleted();
+    $earlyAccount = $repo->findOrCreateUser('google', "$marker-early", $earlyEmail, true, 'Early');
+    $repo->linkUserClient((int) $earlyAccount['id'], $earlyClientId);
+    Capsule::table('mod_vpnhood_iap_restore_credentials')->insert(['user_id' => (int) $earlyAccount['id'],
+        'credential_id' => "$marker-early", 'public_key_pem' => 'fixture', 'origin' => 'fixture', 'created_at' => $now]);
+    $earlyOther = $repo->findOrCreateUser('google', "$marker-early-other", "attach-early-other-$marker@vpnhood.test", true, 'Early Other');
+    $repo->linkUserClient((int) $earlyOther['id'], $earlyClientId);
+    localAPI('AddContact', ['clientid' => $earlyClientId, 'firstname' => 'Early', 'lastname' => 'Contact', 'email' => "attach-early-contact-$marker@vpnhood.test"]);
+    localAPI('UpdateClient', ['clientid' => $earlyClientId, 'email' => "attach-early-stranger-$marker@vpnhood.test", 'skipvalidation' => true]);
+    Capsule::table('tblauthn_account_links')->insert(['provider' => 'Google', 'remote_user_id' => "stranger-early-$marker",
+        'user_id' => (int) $early->id, 'client_id' => null, 'created_at' => $now, 'updated_at' => $now]);
+    logActivity(AccountService::SECURED_LINE . $early->id . '; its unconfirmed password, sessions, second factor and security question'
+        . ' were replaced and the address marked confirmed', $earlyClientId);
+    $earlyResetsBefore = count(mailedResetLinks($earlyEmail));
+    $upgrade = $accounts->secureAccountsFromEarlierVersions($repo);
+    $closed = $upgrade['closed'][(int) $early->id] ?? null;
+    is_array($closed) && ($closed['contacts'] ?? 0) === 1 && ($closed['signInLinks'] ?? 0) === 1 && ($closed['restoreKeys'] ?? 0) >= 1
+        && ($closed['unbound'] ?? 0) === 1 && ($closed['contactAddress'] ?? '') === 'set'
+        ? ok('the upgrade closes the account of a login an earlier version secured, and reports per login what it removed: ' . json_encode($closed))
+        : bad('the earlier securing\'s account was not closed as expected: ' . json_encode($closed));
+    $repo->getUser((int) $earlyAccount['id'])['client_id'] !== null && $repo->getUser((int) $earlyOther['id'])['client_id'] === null
+        ? ok('…keeping the app account its Google sign-in vouches for, taking the other off') : bad('the wrong app account was kept');
+    loginOf($earlyEmail)->verifyPassword($earlyPassword) && loginOf($earlyEmail)->emailVerified()
+        ? ok('…leaving its password and confirmation as they are') : bad('the earlier securing\'s password or confirmation changed');
+    sleep(2);
+    count(mailedResetLinks($earlyEmail)) === $earlyResetsBefore ? ok('…and mailing nothing unless asked') : bad('the cleanup mailed a reset link');
+    !isset($accounts->secureAccountsFromEarlierVersions($repo)['closed'][(int) $early->id])
+        ? ok('a second run leaves that login alone') : bad('a second run closed it again');
 } catch (Throwable $e) {
     bad('exception: ' . get_class($e) . ': ' . $e->getMessage() . ' @' . basename($e->getFile()) . ':' . $e->getLine());
 } finally {
@@ -838,7 +968,7 @@ try {
     }
     Capsule::table('mod_vpnhood_iap_restore_credentials')->where('credential_id', 'like', "$marker-%")->delete();
     Capsule::table('mod_vpnhood_iap_login_challenges')->where('token_hash', hash('sha256', "$marker-challenge"))->delete();
-    Capsule::table('tblauthn_account_links')->where('remote_user_id', "stranger-$marker")->delete();
+    Capsule::table('tblauthn_account_links')->whereIn('remote_user_id', ["stranger-$marker", "stranger-early-$marker"])->delete();
     Capsule::table('mod_vpnhood_iap_purchases')->where('app_id', $appId)->delete();
     Capsule::table('mod_vpnhood_iap_products')->where('app_id', $appId)->delete();
     Capsule::table('mod_vpnhood_iap_apps')->where('id', $appId)->delete();

@@ -4,6 +4,7 @@ namespace WHMCS\Module\Addon\VpnHoodIap\Auth;
 
 use WHMCS\Database\Capsule;
 use WHMCS\Module\Addon\VpnHoodIap\ApiException;
+use WHMCS\Module\Addon\VpnHoodIap\IapRepository;
 
 if (!defined('WHMCS') && !defined('VPNHOODIAP_TEST')) {
     die('This file cannot be accessed directly');
@@ -29,17 +30,24 @@ class SessionService
      * @param string|null $store the device's home store, derived from the package name it signed
      *                           in with. Null where the app is not known to any store — the
      *                           account-wide choice then serves, as it did before this existed.
+     * @param int|null $identityId the sign-in method that opened the session (mod_vpnhood_iap_identities.id);
+     *                             null for a restore key. Securing a login keeps the session of the request
+     *                             attaching only when a Google or Apple sign-in opened it.
      * @return array{token:string, expiresAt:null} expiresAt is always null: no time limit
      */
-    public function issue(int $userId, ?string $store = null): array
+    public function issue(int $userId, ?string $store = null, ?int $identityId = null): array
     {
         $token = bin2hex(random_bytes(32));
-        Capsule::table('mod_vpnhood_iap_sessions')->insert([
+        $row = [
             'user_id'    => $userId,
             'token_hash' => hash('sha256', $token),
             'created_at' => date('Y-m-d H:i:s'),
             'store'      => $store,
-        ]);
+        ];
+        if (IapRepository::sessionsRecordIdentity()) {
+            $row['identity_id'] = $identityId;
+        }
+        Capsule::table('mod_vpnhood_iap_sessions')->insert($row);
         return ['token' => $token, 'expiresAt' => null];
     }
 

@@ -198,14 +198,16 @@ class PasswordSignInService
     }
 
     /**
-     * The account the password form never opens: one a Google or Apple sign-in already joined
-     * while the owner login of its client has not confirmed its address. That login may have
-     * been registered by someone who does not own the mailbox, so its password must not reach the
-     * account. When one of the account's Google or Apple sign-ins reports the owner's own address,
-     * that proof secures the login here, as a sign-in with it would (AccountService::secureLogin);
-     * otherwise WHMCS mails its confirmation link to the owner's address, the way out for whoever
-     * owns that mailbox (AccountService::mailConfirmationLink). Any other login signs in to its own
-     * account, confirmed or not.
+     * The accounts the password form never opens, among those a Google or Apple sign-in joined:
+     *  - one on a client with no owner login, which nothing can vouch for;
+     *  - a disputed binding: its client's owner login has an address none of the account's Google
+     *    or Apple sign-ins reports, whether that owner confirmed it or not, as confirming a mailbox
+     *    of one's own proves nothing about the buyer's;
+     *  - one whose owner login has not confirmed its address: its password may be a stranger's. The
+     *    account's Google or Apple sign-in vouches for that address, so that proof secures the login
+     *    here, as a sign-in with it would (AccountService::secureLogin), and WHMCS's reset link it
+     *    mails is the way in for whoever owns the mailbox.
+     * Any other login signs in to its own account, confirmed or not.
      *
      * @throws ApiException 403 no_account
      */
@@ -214,21 +216,26 @@ class PasswordSignInService
         if ($clientId === null || !$this->repo->hasProviderSignIn((int) $account['id'])) {
             return;
         }
-        $owner = $this->repo->clientOwnerUser((int) $clientId);
-        if ($owner !== null && $owner->getAttribute('email_verified_at') !== null) {
-            return;
-        }
-        if ($owner !== null) {
-            $accounts = new \WHMCS\Module\Addon\VpnHoodIap\Provisioning\AccountService();
-            if ($this->repo->providerReportsAddress((int) $account['id'], (string) $owner->email)) {
-                IapRepository::withAddressLock((string) $owner->email,
-                    fn () => $accounts->secureLogin($this->repo, $owner, (int) $clientId, (int) $account['id']));
-            } else {
-                $accounts->mailConfirmationLink($owner, (int) $clientId);
-            }
-        }
-        throw new ApiException('This account\'s owner has not confirmed their email address: sign in with Google '
+        $refusal = new ApiException('This account\'s owner has not confirmed their email address: sign in with Google '
             . 'or Apple, or confirm the address on the website.', 403, 'no_account');
+        $owner = $this->repo->clientOwnerUser((int) $clientId);
+        if ($owner === null) {
+            $this->repo->alert("vpnhoodiap: client #$clientId of app account #{$account['id']} has no owner login: its password sign-in was refused.");
+            throw $refusal;
+        }
+        if (!$this->repo->providerReportsAddress((int) $account['id'], (string) $owner->email)) {
+            throw $refusal;
+        }
+        if ($owner->getAttribute('email_verified_at') === null) {
+            try {
+                (new \WHMCS\Module\Addon\VpnHoodIap\Provisioning\AccountService())->secureLogin($this->repo, $owner, (int) $clientId,
+                    $this->repo->accountsVouchingFor((int) $clientId, (string) $owner->email), (string) $owner->email);
+            } catch (\RuntimeException $e) {
+                // refused all the same; the next Google or Apple sign-in or purchase secures it again
+                $this->repo->alert("vpnhoodiap: securing login #{$owner->id} at a refused password sign-in stopped: " . $e->getMessage());
+            }
+            throw $refusal;
+        }
     }
 
     /**

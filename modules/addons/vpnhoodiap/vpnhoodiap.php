@@ -185,6 +185,9 @@ function vpnhoodiap_activate(): array
                 // the store this device belongs to, from the package name it signed in with:
                 // its subscription is the one that serves this device (lifecycle §8)
                 $table->string('store', 16)->nullable();
+                // the sign-in method that opened it (mod_vpnhood_iap_identities.id), null for a restore key:
+                // securing a login keeps a buying request's session only when a Google or Apple sign-in opened it
+                $table->integer('identity_id')->unsigned()->nullable();
             });
         }
 

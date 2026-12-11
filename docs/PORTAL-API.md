@@ -145,11 +145,12 @@ two. Three rules govern this form:
   client and matches nothing is refused (`no_account`), and so is a way in to an account
   a Google or Apple sign-in already joined while its owner has not confirmed the address:
   a password set by whoever registered someone else's address must never reach that
-  person's app account. That refusal secures the login when a Google or Apple sign-in of
-  the account vouches for the owner's address, and otherwise has the website mail its
-  confirmation link to the owner. Any other login signs in to its own account, confirmed
-  or not, and a password sign-in counts for its address only while its login still has
-  that address and owns the account.
+  person's app account. That refusal secures the login, as the account's Google or Apple
+  sign-in vouches for the owner's address. A disputed binding (the owner's address is none
+  of the account's Google or Apple sign-ins) is refused whether the owner confirmed it or
+  not. Any other login signs in to its own account, confirmed or not, and a password
+  sign-in counts for its address only while its login still has that address and owns
+  the account.
 
 - **It cannot be used to scan emails.** An unknown email, a wrong password and an
   account that never set one (store-created accounts never do) are ONE answer:
@@ -259,18 +260,24 @@ nothing. That proof also stands for the portal's own confirmation. Where a purch
 provider sign-in joins a customer account that existed *before* it, the account is the
 one whose owner signs in to the portal with the proven address; if that owner never
 confirmed it, the portal first takes back everything a stranger who registered the
-address may hold: a new password nobody knows, its sessions, second factor, security
-question and sign-in links gone, the app accounts on that account signed out (all but
-the device buying or signing in now) and, but the one joining, taken off it, and the
-account's other users, contacts and pending invitations gone, its contact address the
-proven one. The portal's website then mails its password-reset link to that address, so
-the owner hears of it, and only then is the address marked confirmed. The same happens
-later to an account joined before, once a Google or Apple sign-in of that address signs
-in or buys on it; a portal password proves the login, not the mailbox, so a
-password-form session never does this. Addresses compare whatever their letter case,
-otherwise exactly. An account whose contact address matches while its owner signs in
-with another one is never joined. None of it is reported by this API; a purchase whose
-account cannot be settled is parked and answers `provisioning_failed`, safe to retry.
+address may hold: a new password nobody knows; its sessions, second factor, security
+question and sign-in links gone; the app accounts on that account signed out (but the
+device buying or signing in now, when its Google or Apple sign-in with that address
+opened the session), their restore keys gone, those that sign-in does not vouch for
+taken off it, and the rest left with their Google or Apple sign-ins of that address
+only; the account's other users, contacts and pending invitations gone and its contact
+address the proven one. The portal's website then mails its password-reset link to that
+address, so the owner hears of it, and only then is the address marked confirmed. The
+same happens later to an account joined before, once a Google or Apple sign-in of that
+address signs in or buys on it; a portal password proves the login, not the mailbox, so
+a password-form session never does this. A binding whose customer account is closed, or
+whose owner signs in with an address none of the app account's sign-ins vouches for, is
+never used: the account is settled again as one bound to none. Addresses compare
+whatever their letter case, otherwise exactly. An account whose contact address matches
+while its owner signs in with another one is never joined. None of it is reported by
+this API; a purchase whose account cannot be settled (the contact address refused,
+several customer accounts to choose from) is parked and answers `provisioning_failed`,
+safe to retry.
 
 **A paid purchase is never refused for being a second one.** Prevention happens in the
 app, before the store's payment sheet opens: checkout is not offered to an account the

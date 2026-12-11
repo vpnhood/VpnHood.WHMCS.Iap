@@ -29,8 +29,11 @@ require_once __DIR__ . '/AccountDeletionService.php';
  */
 class AccountService
 {
-    /** The activity log line each confirmation link the password form mails leaves: one every 15 minutes per login. */
-    private const CONFIRMATION_LOG_LINE = 'VpnHood! IAP: a confirmation link was mailed to login #';
+    /** How every securing's activity log line starts, before its login id: the upgrade finds earlier ones by it. */
+    public const SECURED_LINE = 'VpnHood! IAP: an app identity proved the address of login #';
+
+    /** What a line says once a login's account was closed to others (1.8.26 wrote the second). */
+    private const CLOSED_MARKS = ['closed to others', 'closed to its other users'];
 
     /**
      * The WHMCS login whose sign-in address is this address (IapRepository::sameAddress); null
@@ -51,48 +54,84 @@ class AccountService
     /**
      * The WHMCS client an app account belongs to, with the proof of its address applied, at
      * purchase and at the provider sign-in alike; the caller holds the address's lock
-     * (IapRepository::withAddressLock), so a purchase and a sign-in decide one at a time. An
-     * account bound to none is attached to the client owned by the login whose sign-in address
-     * IS that address; a client whose contact address matches while its owner login has another
-     * address is never attached (that login proved nothing about this mailbox). Where one of the
-     * account's Google or Apple sign-ins reports the address, a client's owner login with that
-     * address is secured (secureLogin) before the account goes on, bound already or not: an
-     * account also joins a new sign-in method by the address its other methods report, so the
-     * login behind it may be one that never proved the address. A WHMCS password proves the
-     * login, not the mailbox, so it secures nothing, and it attaches nothing to a login that
-     * never confirmed the address.
+     * (IapRepository::withAddressLock), so a purchase and a sign-in decide one at a time.
+     *
+     * A binding is used only while it is backed: its client is open (not closed, not
+     * anonymized), has an owner login, and that owner's address is reported by one of the
+     * account's Google or Apple sign-ins, or the account carries that owner's own password
+     * sign-in. A disputed binding (the owner signs in with an address none of the account's
+     * sign-ins vouches for) or one on a closed client is dropped, and the account goes on as one
+     * bound to none. An account bound to none is attached to the open client owned by the login
+     * whose sign-in address IS the account's address; a client whose contact address matches
+     * while its owner login has another address is never attached (that login proved nothing
+     * about this mailbox). Where a Google or Apple sign-in of the account reports the owner's
+     * address, the owner login is secured (secureLogin) before the account goes on. A WHMCS
+     * password proves the login, not the mailbox, so it secures nothing, and it attaches nothing
+     * to a login that never confirmed the address.
      *
      * @param array $user the mod_vpnhood_iap_users row
      * @param string $email the address the account signed in with
-     * @param ?int $keepSessionId the session of the request attaching (a purchase): it stays open
+     * @param ?int $keepSessionId the session of the request attaching: it stays open when a Google or Apple
+     *                            sign-in with the proven address opened it
      * @return ?int the client, or null when the account has none and no login with the address owns
      *              one it may be attached to
+     * @throws \RuntimeException when the login with the address owns several open clients and the
+     *         address picks none of them, or securing could not finish: the caller parks or refuses
      */
     public function attachIdentity(IapRepository $repo, array $user, string $email, ?int $keepSessionId = null): ?int
     {
         // read again under the address's lock: another request may have attached it meanwhile
         $user = $repo->getUser((int) $user['id']) ?? $user;
-        $vouched = $repo->providerReportsAddress((int) $user['id'], $email);
         if ($user['client_id'] !== null) {
             $clientId = (int) $user['client_id'];
-            $owner = $vouched ? $repo->clientOwnerUser($clientId) : null;
-            if ($owner !== null && IapRepository::sameAddress((string) $owner->email, $email)) {
-                $this->secureLogin($repo, $owner, $clientId, (int) $user['id'], $keepSessionId);
-            }
+            $owner = $repo->clientOwnerUser($clientId);
+            if ($owner === null) {
+                $repo->alert("vpnhoodiap: client #$clientId of app account #{$user['id']} has no owner login: the binding is used"
+                    . ' as it is and nothing is secured.');
 
-            return $clientId;
+                return $clientId;
+            }
+            if (self::isOpenClient($clientId) && $this->bindingBacked($repo, $user, $owner)) {
+                if ($repo->providerReportsAddress((int) $user['id'], (string) $owner->email)) {
+                    $this->secureLogin($repo, $owner, $clientId, $repo->accountsVouchingFor($clientId, (string) $owner->email),
+                        (string) $owner->email, $keepSessionId);
+                }
+
+                return $clientId;
+            }
+            $repo->unbindUser((int) $user['id']);
+            $repo->alert("vpnhoodiap: app account #{$user['id']} was taken off client #$clientId, which is closed, or whose owner login"
+                . ' signs in with an address none of the account\'s sign-ins vouches for; it is settled again as an account bound to none.');
         }
 
+        $vouched = $repo->providerReportsAddress((int) $user['id'], $email);
         $login = $this->loginFor($email);
         $clientId = $login !== null ? $this->ownedClientOf($login, $email) : null;
         if ($clientId === null || (!$vouched && !(bool) $login->emailVerified())) {
             return null;
         }
 
-        $this->secureLogin($repo, $login, $clientId, (int) $user['id'], $keepSessionId);
+        $retained = array_values(array_unique(array_merge([(int) $user['id']], $repo->accountsVouchingFor($clientId, $email))));
+        $this->secureLogin($repo, $login, $clientId, $retained, $email, $keepSessionId);
         $repo->linkUserClient((int) $user['id'], $clientId);
 
         return $clientId;
+    }
+
+    /** Whether the client is open: not closed, and not anonymized by an account deletion. */
+    public static function isOpenClient(int $clientId): bool
+    {
+        $client = Capsule::table('tblclients')->where('id', $clientId)->first(['status', 'email']);
+
+        return $client !== null && $client->status !== 'Closed'
+            && !AccountDeletionService::isPlaceholderAddress((string) $client->email);
+    }
+
+    /** Whether a binding is backed: the owner's address is vouched for by one of the account's Google or Apple sign-ins, or the account carries the owner's own password sign-in. */
+    private function bindingBacked(IapRepository $repo, array $user, User $owner): bool
+    {
+        return $repo->providerReportsAddress((int) $user['id'], (string) $owner->email)
+            || $repo->carriesPasswordSignIn((int) $user['id'], (int) $owner->id);
     }
 
     /**
@@ -113,7 +152,7 @@ class AccountService
             throw new \RuntimeException("App account #{$user['id']} has no Google or Apple sign-in with the address of"
                 . " WHMCS login #{$login->id}, which never confirmed it: no client is made under that login.");
         }
-        $this->secureLogin($repo, $login, 0, (int) $user['id']);
+        $this->secureLogin($repo, $login, 0, [(int) $user['id']], $email);
 
         return $login;
     }
@@ -129,120 +168,173 @@ class AccountService
     }
 
     /**
-     * The open client the login owns (never a closed or anonymized one): of several, the one
-     * whose contact address is this address too when exactly one is, else the oldest.
+     * The open client the login owns (never a closed or anonymized one): the only one, or of
+     * several the one whose contact address is this address.
+     *
+     * @throws \RuntimeException when it owns several open clients and the address picks none, or more than one
      */
     private function ownedClientOf(User $login, string $email): ?int
     {
-        $clients = Capsule::table('tblclients')
-            ->whereIn('id', $this->ownedClientIds($login) ?: [0])
-            ->where('status', '!=', 'Closed')
-            ->orderBy('id')
-            ->get(['id', 'email'])
-            ->reject(fn ($client) => AccountDeletionService::isPlaceholderAddress((string) $client->email))
-            ->values();
-        if (count($clients) === 0) {
-            return null;
+        $clientIds = array_values(array_filter($this->ownedClientIds($login), fn (int $id) => self::isOpenClient($id)));
+        if (count($clientIds) <= 1) {
+            return $clientIds[0] ?? null;
         }
 
-        $proven = $clients->filter(fn ($client) => IapRepository::sameAddress((string) $client->email, $email))->values();
+        $proven = Capsule::table('tblclients')->whereIn('id', $clientIds)->get(['id', 'email'])
+            ->filter(fn ($client) => IapRepository::sameAddress((string) $client->email, $email))->values();
+        if (count($proven) !== 1) {
+            throw new \RuntimeException("WHMCS login #{$login->id} owns " . count($clientIds) . ' open clients and the proven address'
+                . ' is the contact address of ' . (count($proven) === 0 ? 'none' : 'more than one') . ' of them: which one the app'
+                . ' account joins is for an administrator to settle.');
+        }
 
-        return (int) (count($proven) === 1 ? $proven[0]->id : $clients[0]->id);
+        return (int) $proven[0]->id;
     }
 
     /**
      * The identity provider's proof of the address stands for the login's confirmation. A login
      * that has not confirmed its address may have been registered by someone who does not own
      * the mailbox, so before an app identity is attached to its client, everything that person
-     * may hold is taken back:
+     * may hold is taken back. Under the address's lock, the login is read again and must still
+     * have the proven address and own the client, or nothing is changed. Then:
      *  - the login's password becomes a random one nobody knows; its WHMCS sessions and
-     *    remember-me cookies end with it (WHMCS signs both with the password); its second factor,
-     *    security question, sign-in links and the app's pending password challenges go;
-     *  - every app account bound to one of its clients or carrying its password sign-in loses
-     *    its sessions (but the one of the request attaching), its restore keys and their
-     *    challenges, and every one but the account being attached loses its client and that
-     *    password sign-in;
-     *  - the client being attached loses its other users, its contacts and its pending
-     *    invitations, and takes the proven address as its contact address, so its mail (a later
-     *    order's code included) reaches the mailbox's owner.
-     * WHMCS then mails its own password-reset link to the proven address, telling the owner, who
-     * sets a password with it. The address is marked confirmed last, so a step that failed leaves
-     * it unconfirmed and the next attach runs them all again. A login that has confirmed its
-     * address is left as it is.
+     *    remember-me cookies end with it (WHMCS signs both with the password); its second factor
+     *    and security question go;
+     *  - its account is closed to others (closeToOthers);
+     *  - WHMCS mails its own password-reset link to the proven address, telling the owner, who
+     *    sets a password with it (unless $mailOwner is false: the upgrade waits for that word);
+     *  - last, the address is marked confirmed, so a step that failed leaves it unconfirmed and
+     *    the next attach runs them all again.
+     * A login that has confirmed its address is left as it is.
      *
      * @param int $clientId the client being attached; 0 while the account has none yet
-     * @param ?int $attachingUserId the app account being attached: it keeps its client
-     * @param ?int $keepSessionId the session of the request attaching: it stays open
+     * @param array<int,int> $retainedUserIds the app accounts that keep the client: the one being attached
+     * @param string $provenAddress the address a Google or Apple sign-in vouched for
+     * @param ?int $keepSessionId the session of the request attaching: it stays open when a Google or Apple
+     *                            sign-in with the proven address opened it
      * @return bool whether the login was secured (it had not confirmed its address)
+     * @throws \RuntimeException when the login no longer has the address or owns the client, or a step failed
      */
-    public function secureLogin(IapRepository $repo, User $login, int $clientId, ?int $attachingUserId,
-        ?int $keepSessionId = null): bool
+    public function secureLogin(IapRepository $repo, User $login, int $clientId, array $retainedUserIds, string $provenAddress,
+        ?int $keepSessionId = null, bool $mailOwner = true): bool
     {
-        $login = User::find((int) $login->id) ?? $login;
-        if ((bool) $login->emailVerified()) {
-            return false;
-        }
-        $loginId = (int) $login->id;
+        return IapRepository::withAddressLock($provenAddress, function () use ($repo, $login, $clientId, $retainedUserIds,
+            $provenAddress, $keepSessionId, $mailOwner) {
+            $login = $this->recheck($login, $clientId, $provenAddress);
+            if ((bool) $login->emailVerified()) {
+                return false;
+            }
+            $loginId = (int) $login->id;
 
-        $login->updatePassword(bin2hex(random_bytes(32)));
-        $login->clearRememberToken();
-        $login->disableTwoFactorAuthentication();
-        $login->disableSecurityQuestion();
-        $login->save();
-        $repo->deleteLoginChallenges($loginId);
+            $login->updatePassword(bin2hex(random_bytes(32)));
+            $login->clearRememberToken();
+            $login->disableTwoFactorAuthentication();
+            $login->disableSecurityQuestion();
+            $login->save();
+            $removed = $this->closeToOthers($repo, $login, $clientId, $retainedUserIds, $provenAddress, $keepSessionId);
+            if ($mailOwner) {
+                $this->mailPasswordReset($login);
+            }
+
+            $login->setEmailVerificationCompleted();
+            logActivity(self::SECURED_LINE . $loginId . '; its unconfirmed password, sessions, second factor and security'
+                . ' question were replaced, ' . self::describe($removed) . ', the account closed to others, '
+                . ($mailOwner ? 'a password-reset link mailed' : 'no mail sent') . ', and the address marked confirmed', $clientId);
+
+            return true;
+        });
+    }
+
+    /**
+     * The login as it is now, under the lock: it must still have the proven address and own the client.
+     *
+     * @throws \RuntimeException when it does not: nothing may be changed
+     */
+    private function recheck(User $login, int $clientId, string $provenAddress): User
+    {
+        $current = User::find((int) $login->id);
+        if ($current === null || !IapRepository::sameAddress((string) $current->email, $provenAddress)) {
+            throw new \RuntimeException("WHMCS login #{$login->id} no longer has the address its app identity proved: nothing was changed.");
+        }
+        if ($clientId > 0 && !in_array($clientId, $this->ownedClientIds($current), true)) {
+            throw new \RuntimeException("WHMCS login #{$login->id} no longer owns client #$clientId: nothing was changed.");
+        }
+
+        return $current;
+    }
+
+    /**
+     * The login's account closed to everyone but its owner, apart from its password and
+     * confirmation (secureLogin's own steps):
+     *  - its sign-in links (Sign in with Google and the like), the client's too, and the app's
+     *    pending password challenges go;
+     *  - the app accounts on the client being attached, and any carrying the login's password
+     *    sign-in, lose their sessions (but the attaching request's, when a Google or Apple sign-in
+     *    with the proven address opened it), restore keys and their challenges; those but the
+     *    retained ones lose their client and that password sign-in; the retained ones keep only
+     *    their Google or Apple sign-ins with the proven address (IapRepository::closeAppAccounts);
+     *  - the client loses its other users, its contacts and its pending invitations, and takes
+     *    the proven address as its contact address (closeClientToOthers).
+     *
+     * @return array<string,int|string> what was removed
+     * @throws \RuntimeException when WHMCS refuses a step, the contact address included
+     */
+    private function closeToOthers(IapRepository $repo, User $login, int $clientId, array $retainedUserIds,
+        string $provenAddress, ?int $keepSessionId): array
+    {
+        $loginId = (int) $login->id;
         // a link left behind would still sign a provider account in (erased as an account deletion erases them)
         $links = Capsule::table('tblauthn_account_links')->where('user_id', $loginId);
         if ($clientId > 0) {
             $links->orWhere('client_id', $clientId);
         }
-        $links->delete();
-
-        $repo->closeAppAccountsOfLogin($loginId, $this->ownedClientIds($login), $attachingUserId, $keepSessionId);
+        $removed = ['signInLinks' => $links->delete(), 'passwordChallenges' => $repo->deleteLoginChallenges($loginId)];
+        $removed += $repo->closeAppAccounts($loginId, $clientId, $retainedUserIds, $provenAddress, $keepSessionId);
         if ($clientId > 0) {
-            $this->closeClientToOthers($repo, $clientId, $loginId, (string) $login->email);
+            $removed += $this->closeClientToOthers($clientId, $loginId, $provenAddress);
         }
 
-        $this->mailPasswordReset($login);
-        $login->setEmailVerificationCompleted();
-        logActivity('VpnHood! IAP: an app identity proved the address of login #' . $loginId
-            . '; its unconfirmed password, sessions, sign-in links, second factor and security question were'
-            . ' replaced, the account closed to its other users, a password-reset link mailed, and the address'
-            . ' marked confirmed', $clientId);
-
-        return true;
+        return $removed;
     }
 
     /**
      * The client being attached, closed to everyone but its owner login: its other users removed
      * and its contacts dropped (both through WHMCS's API), its pending invitations cancelled, and
-     * its contact address set to the proven one. WHMCS keeps a contact address to one client: when
-     * another client uses the proven one, this client keeps its own and an administrator is told.
+     * its contact address set to the proven one, so its mail, a later order's code included,
+     * reaches the owner.
+     *
+     * @return array<string,int|string> what was removed, and whether the contact address changed
+     * @throws \RuntimeException when WHMCS refuses a step: the contact address too, as another client may
+     *         use it (WHMCS keeps a contact address to one client), and mail must not go to the old one
      */
-    private function closeClientToOthers(IapRepository $repo, int $clientId, int $loginId, string $address): void
+    private function closeClientToOthers(int $clientId, int $loginId, string $address): array
     {
-        $otherUsers = Capsule::table('tblusers_clients')->where('client_id', $clientId)
+        $users = Capsule::table('tblusers_clients')->where('client_id', $clientId)
             ->where('auth_user_id', '!=', $loginId)->pluck('auth_user_id')->all();
-        foreach ($otherUsers as $userId) {
+        foreach ($users as $userId) {
             self::requireSuccess(localAPI('DeleteUserClient', ['user_id' => (int) $userId, 'client_id' => $clientId]),
                 "removing user #$userId from client #$clientId");
         }
-        foreach (Capsule::table('tblcontacts')->where('userid', $clientId)->pluck('id')->all() as $contactId) {
+        $contacts = Capsule::table('tblcontacts')->where('userid', $clientId)->pluck('id')->all();
+        foreach ($contacts as $contactId) {
             self::requireSuccess(localAPI('DeleteContact', ['contactid' => (int) $contactId]),
                 "removing contact #$contactId of client #$clientId");
         }
-        foreach (UserInvite::ofAccount($clientId)->pending()->get() as $invite) {
+        $invitations = UserInvite::ofAccount($clientId)->pending()->get();
+        foreach ($invitations as $invite) {
             $invite->cancel();
         }
 
-        $contact = (string) Capsule::table('tblclients')->where('id', $clientId)->value('email');
-        if (!IapRepository::sameAddress($contact, $address)) {
-            $result = localAPI('UpdateClient', ['clientid' => $clientId, 'email' => $address, 'skipvalidation' => true]);
-            if (($result['result'] ?? '') !== 'success') {
-                $repo->alert("vpnhoodiap: client #$clientId's contact address could not take the address its owner login"
-                    . " #$loginId proved (" . ($result['message'] ?? 'no answer') . '): another client uses it. Its mail'
-                    . ' still goes to its old contact address until an administrator settles which client keeps it.');
-            }
+        $contactAddress = 'kept';
+        if (!IapRepository::sameAddress((string) Capsule::table('tblclients')->where('id', $clientId)->value('email'), $address)) {
+            self::requireSuccess(localAPI('UpdateClient', ['clientid' => $clientId, 'email' => $address, 'skipvalidation' => true]),
+                "setting client #$clientId's contact address to the address its owner login #$loginId proved (another client may use it:"
+                . ' an administrator settles which client keeps it)');
+            $contactAddress = 'set';
         }
+
+        return ['otherUsers' => count($users), 'contacts' => count($contacts), 'invitations' => count($invitations),
+            'contactAddress' => $contactAddress];
     }
 
     /** WHMCS mails its own password-reset link to the login's address, from its own template. */
@@ -260,43 +352,39 @@ class AccountService
         }
     }
 
-    /**
-     * WHMCS's own confirmation link, mailed to a login the password form refused because it never
-     * confirmed its address and nothing could secure it: the way out for whoever owns the mailbox.
-     * At most one every 15 minutes per login, counted from the activity log line each one leaves.
-     *
-     * @return bool whether a link went out now
-     */
-    public function mailConfirmationLink(User $login, int $clientId): bool
+    /** What a closing removed, for the activity log: the counts that are not zero. */
+    private static function describe(array $removed): string
     {
-        $line = self::CONFIRMATION_LOG_LINE . (int) $login->id;
-        $recent = Capsule::table('tblactivitylog')->where('description', $line)
-            ->where('date', '>=', date('Y-m-d H:i:s', time() - 900))->exists();
-        if ($recent || (bool) $login->emailVerified()) {
-            return false;
-        }
-        $sent = (bool) $login->sendEmailVerification();
-        if ($sent) {
-            logActivity($line, $clientId);
+        $parts = [];
+        foreach ($removed as $what => $count) {
+            if ($what === 'contactAddress') {
+                $parts[] = "contact address $count";
+            } elseif ($count > 0) {
+                $parts[] = "$what $count";
+            }
         }
 
-        return $sent;
+        return 'removed: ' . ($parts === [] ? 'nothing' : implode(', ', $parts));
     }
 
     /**
-     * The accounts earlier versions left with an owner login that never confirmed its address,
-     * brought to the state attaching makes now, so the password form never meets one: the ones
-     * 1.8.23 and older held behind their email gate (requires_email_verification), and the ones
-     * a Google or Apple sign-in vouches for while their client's owner login has not confirmed
-     * that address (joined before 1.8.24, which secures at that sign-in). A login is secured only
-     * when one of the account's Google or Apple sign-ins reports the owner's own address
-     * (IapRepository::sameAddress): a held account whose owner signs in with another address
-     * keeps its login as it is, its flag cleared, as nothing proves that address. Run once by
-     * hand after an upgrade from 1.8.25 or older (README, Upgrading); a second run finds nothing.
+     * What earlier versions left, brought to the state attaching makes now (run once by hand after
+     * an upgrade from 1.8.26 or older; README, Upgrading). Each step holds the address's lock and
+     * checks the owner's own address first:
+     *  1. accounts 1.8.23 and older held behind their email gate (requires_email_verification):
+     *     the owner login is secured when one of the account's Google or Apple sign-ins reports the
+     *     owner's own address; the flag is cleared either way;
+     *  2. accounts a Google or Apple sign-in of the owner's address joined before 1.8.24 while the
+     *     owner had not confirmed it: the owner login is secured;
+     *  3. logins 1.8.24 and 1.8.25 secured without closing their accounts to others (found by the
+     *     activity log line each securing left): their accounts are closed to others now, their
+     *     password and confirmation left as they are.
+     * WHMCS's password-reset link goes to the owners only when $mailOwners says so.
      *
-     * @return int the logins secured
+     * @return array{secured: int, closed: array<int, array<string,int|string>>} the logins secured, and per
+     *         login of step 3 what was removed
      */
-    public function secureAccountsFromEarlierVersions(IapRepository $repo): int
+    public function secureAccountsFromEarlierVersions(IapRepository $repo, bool $mailOwners = false): array
     {
         $secured = 0;
         $flagged = Capsule::table('mod_vpnhood_iap_users')
@@ -304,8 +392,11 @@ class AccountService
             ->get(['id', 'client_id']);
         foreach ($flagged as $row) {
             $owner = $row->client_id !== null ? $repo->clientOwnerUser((int) $row->client_id) : null;
-            if ($owner !== null && $repo->providerReportsAddress((int) $row->id, (string) $owner->email)
-                && $this->secureLogin($repo, $owner, (int) $row->client_id, (int) $row->id)) {
+            if ($row->client_id !== null && $owner === null) {
+                $repo->alert("vpnhoodiap: held app account #{$row->id}'s client #{$row->client_id} has no owner login: nothing secured.");
+            } elseif ($owner !== null && $repo->providerReportsAddress((int) $row->id, (string) $owner->email)
+                && $this->secureLogin($repo, $owner, (int) $row->client_id,
+                    $repo->accountsVouchingFor((int) $row->client_id, (string) $owner->email), (string) $owner->email, null, $mailOwners)) {
                 $secured++;
             }
             Capsule::table('mod_vpnhood_iap_users')->where('id', (int) $row->id)
@@ -314,12 +405,84 @@ class AccountService
 
         foreach ($repo->clientsVouchedForUnconfirmedOwners() as $row) {
             $owner = User::find($row['login_id']);
-            if ($owner !== null && $this->secureLogin($repo, $owner, $row['client_id'], $row['user_id'])) {
+            if ($owner !== null && $this->secureLogin($repo, $owner, $row['client_id'], $row['user_ids'], (string) $owner->email,
+                null, $mailOwners)) {
                 $secured++;
             }
         }
 
-        return $secured;
+        return ['secured' => $secured, 'closed' => $this->closeEarlierSecuredAccounts($repo, $mailOwners)];
+    }
+
+    /**
+     * Step 3 of the upgrade: the logins 1.8.24 and 1.8.25 secured, whose accounts a securing now
+     * closes to others but theirs were not. Their password and confirmation stay as they are; the
+     * app accounts on the client that a Google or Apple sign-in with the login's address vouches for
+     * are the ones kept. A login whose contact address WHMCS refuses (another client uses it) has the
+     * rest done, and an administrator is told.
+     *
+     * @return array<int, array<string,int|string>> per login, what was removed
+     */
+    private function closeEarlierSecuredAccounts(IapRepository $repo, bool $mailOwners): array
+    {
+        $clients = [];
+        $lines = Capsule::table('tblactivitylog')->where('description', 'like', self::SECURED_LINE . '%')
+            ->orderBy('id')->get(['description', 'userid']);
+        foreach ($lines as $line) {
+            if (preg_match('/#(\d+);/', (string) $line->description, $m)) {
+                $clients[(int) $m[1]] = (int) $line->userid;
+            }
+        }
+
+        $report = [];
+        foreach ($clients as $loginId => $clientId) {
+            if ($this->closedAlready($loginId)) {
+                continue;
+            }
+            $login = User::find($loginId);
+            if ($login === null) {
+                continue;
+            }
+            $address = (string) $login->email;
+            $report[$loginId] = IapRepository::withAddressLock($address, function () use ($repo, $login, $loginId, $clientId,
+                $address, $mailOwners) {
+                $clientId = $clientId > 0 && in_array($clientId, $this->ownedClientIds($login), true) ? $clientId : 0;
+                $retained = $clientId > 0 ? $repo->accountsVouchingFor($clientId, $address) : [];
+                if ($clientId > 0 && $retained === [] && Capsule::table('mod_vpnhood_iap_users')->where('client_id', $clientId)->exists()) {
+                    $repo->alert("vpnhoodiap: no app account on client #$clientId vouches for login #$loginId's address any more:"
+                        . ' its account was not closed to others, for an administrator to look at.');
+
+                    return ['stopped' => 'no app account on the client vouches for the login\'s address'];
+                }
+                try {
+                    $removed = $this->closeToOthers($repo, $login, $clientId, $retained, $address, null);
+                } catch (\RuntimeException $e) {
+                    $repo->alert("vpnhoodiap: closing login #$loginId's account to others stopped: " . $e->getMessage());
+
+                    return ['stopped' => $e->getMessage()];
+                }
+                if ($mailOwners) {
+                    $this->mailPasswordReset($login);
+                }
+                logActivity("VpnHood! IAP: login #$loginId; its account closed to others after an earlier securing, "
+                    . self::describe($removed) . ($mailOwners ? ', a password-reset link mailed' : ', no mail sent'), $clientId);
+
+                return $removed;
+            });
+        }
+
+        return $report;
+    }
+
+    /** Whether a securing or an earlier closing already closed the login's account to others. */
+    private function closedAlready(int $loginId): bool
+    {
+        return Capsule::table('tblactivitylog')->where('description', 'like', "%login #$loginId;%")
+            ->where(function ($query) {
+                foreach (self::CLOSED_MARKS as $mark) {
+                    $query->orWhere('description', 'like', "%$mark%");
+                }
+            })->exists();
     }
 
     /**

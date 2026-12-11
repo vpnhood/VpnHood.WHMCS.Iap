@@ -79,50 +79,70 @@ another address is never joined: a purchase makes a new account, owned by a logi
 buyer's address. When another account already uses that address as its contact address,
 WHMCS keeps it there (it allows one account per contact address), so the new account has
 none, WHMCS mails it nothing, and an administrator is alerted to settle which account keeps
-the address.
+the address. When the login owns several open accounts and the address is the contact
+address of none of them, or of more than one, the purchase is parked for an administrator.
+
+An app account stays on its WHMCS account only while the binding is backed: the account is
+open (not closed, not deleted), and its owner's address is the address of one of the app
+account's Google or Apple sign-ins, or the app account carries the owner's own password
+sign-in. Any other binding is dropped at the next sign-in or purchase, and the app account
+is settled again as a new one.
 
 A login that never confirmed its address may have been registered by someone who does not
 own the mailbox. So before the app joins its account, or the next time an account the app
-joined earlier signs in or buys with a Google or Apple sign-in of that address, everything
-that person may hold is taken back:
+joined earlier signs in or buys with a Google or Apple sign-in of that address, the login is
+read again (it must still have that address and own the account) and everything that
+person may hold is taken back:
 
 - the login gets a new random password nobody knows; its website sessions and remember-me
   cookies end, and its two-factor authentication, security question and sign-in links
   (Sign in with Google and the like) are removed;
-- every app account on its accounts, or signed in with its password, is signed out on every
-  device but the one buying or signing in now, and loses its restore keys; all but the one
-  the app is joining are taken off the account;
+- the app accounts on that account, and any signed in with the login's password, are signed
+  out, but for the device buying or signing in now when its Google or Apple sign-in with
+  that address opened its session; they lose their restore keys; all but the ones that
+  sign-in vouches for are taken off the account, and those keep only their Google or Apple
+  sign-ins with that address;
 - the account loses its other users, its contacts and its pending invitations, and takes the
   proven address as its contact address, so its mail, a later order's code included, reaches
-  the owner.
+  the owner. If WHMCS refuses that address (another account uses it), the purchase is parked
+  and nothing is mailed until an administrator settles it.
 
 WHMCS then mails its own password-reset link to that address, so the owner learns of it and
 sets a password, and only then does the address read confirmed: a step that fails is tried
 again at the next sign-in or purchase. A login that confirmed its address is left as it is.
 A WHMCS password proves the login, not the mailbox, so the app's password form never does
-this.
+this. A purchase whose account cannot be settled is parked with a note and answers
+`provisioning_failed`, safe to retry.
 
 The app's email-and-password form signs a login in to its own account whether or not the
-login confirmed its address. It refuses (`no_account`) only an account a Google or Apple
-sign-in already joined while its owner has not confirmed the address, as that password may
-be a stranger's. When a Google or Apple sign-in of the account vouches for the owner's
-address, the refusal secures the login as that sign-in would; otherwise WHMCS mails its
-confirmation link to the owner's address, at most once every 15 minutes. A password
-sign-in counts for its address only while its login still has that address and owns the
-account: a login that moved to another address no longer joins a Google or Apple sign-in
-to the account. The upgrade command below secures the accounts earlier versions left, so
-the form does not meet one.
+login confirmed its address. Of the accounts a Google or Apple sign-in joined, it refuses
+(`no_account`) a disputed one, and one whose owner has not confirmed the address, which it
+secures as that sign-in would (its reset mail is the owner's way in). A password sign-in
+counts for its address only while its login still has that address and owns the account:
+a login that moved to another address no longer joins a Google or Apple sign-in to the
+account.
 
-**Upgrading from 1.8.25 or older.** Run this once in the WHMCS folder after the update. It
-secures the logins earlier versions left unconfirmed under an account a Google or Apple
-sign-in of the owner's own address joined, including those 1.8.23 and older closed until
-their owner confirmed (nothing is closed now), and prints how many it secured.
+**Upgrading from 1.8.26 or older.** App sessions now record the sign-in that opened them.
+Back up the database and add the field once, before the update's files:
+
+```sql
+ALTER TABLE mod_vpnhood_iap_sessions ADD COLUMN identity_id INT UNSIGNED NULL;
+```
+
+Until it exists, no session counts as opened by a Google or Apple sign-in, so securing signs
+out the device buying too. Then run this once in the WHMCS folder. It secures the logins
+earlier versions left unconfirmed under an account a Google or Apple sign-in of the owner's
+own address joined (1.8.23 and older closed those accounts until the owner confirmed;
+nothing is closed now), and closes to others the accounts of logins 1.8.24 and 1.8.25
+secured without doing so, leaving their password and confirmation as they are. It prints
+what it did, per login. It mails nobody; pass `true` as its second argument to have WHMCS
+mail those owners its password-reset link.
 
 ```bash
 php -r 'require "init.php"; require "modules/addons/vpnhoodiap/vpnhoodiap.php";
 require "modules/addons/vpnhoodiap/lib/Provisioning/AccountService.php";
-echo (new WHMCS\Module\Addon\VpnHoodIap\Provisioning\AccountService())
-    ->secureAccountsFromEarlierVersions(new WHMCS\Module\Addon\VpnHoodIap\IapRepository()), "\n";'
+echo json_encode((new WHMCS\Module\Addon\VpnHoodIap\Provisioning\AccountService())
+    ->secureAccountsFromEarlierVersions(new WHMCS\Module\Addon\VpnHoodIap\IapRepository()), JSON_PRETTY_PRINT), "\n";'
 ```
 
 The update leaves `includes/hooks/vpnhoodiap-verify-gate.php` empty; deleting it is fine.

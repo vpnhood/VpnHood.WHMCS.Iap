@@ -289,9 +289,17 @@ function vpnhoodiap_createSession(IapRepository $repo, array $request): array
 
     // the WHMCS account the IdP-proven address signs into, its login secured if it never confirmed the
     // address (AccountService::attachIdentity), one request per address at a time; new emails stay
-    // unlinked until first purchase creates their client
-    $clientId = IapRepository::withAddressLock($identity['email'],
-        fn () => (new AccountService())->attachIdentity($repo, $user, $identity['email']));
+    // unlinked until first purchase creates their client. The provider proved the person, so an account
+    // step that cannot finish (WHMCS refusing a step, several clients to choose from) leaves the account
+    // as it is and an administrator is told; the purchase path parks on the same failure.
+    try {
+        $clientId = IapRepository::withAddressLock($identity['email'],
+            fn () => (new AccountService())->attachIdentity($repo, $user, $identity['email']));
+    } catch (\RuntimeException $e) {
+        $repo->alert("vpnhoodiap: the sign-in of app account #{$user['id']} could not settle its WHMCS account: " . $e->getMessage());
+        $bound = $repo->getUser((int) $user['id'])['client_id'] ?? null;
+        $clientId = $bound !== null ? (int) $bound : null;
+    }
     $clientLanguage = vpnhoodiap_clientLanguage();
     if ($clientId !== null) {
         // the IdP just gave us fresh data — mirror it onto the WHMCS client
@@ -305,7 +313,8 @@ function vpnhoodiap_createSession(IapRepository $repo, array $request): array
     // Never throws: a sign-in must not fail over an entitlement they could also restore.
     (new LegacyStoreHandover($repo))->claimFor($user, $identity['email'], $clientLanguage);
 
-    return [201, vpnhoodiap_sessionBody($user, (string) $app['store'])];
+    return [201, vpnhoodiap_sessionBody($user, (string) $app['store'],
+        $repo->identityId($identityProvider->providerId(), $identity['subject']))];
 }
 
 /**
@@ -340,7 +349,7 @@ function vpnhoodiap_passwordForm(IapRepository $repo, array $request): array
 
     $user = $service->signInToModuleAccount($outcome['whmcsUser']);
     vpnhoodiap_syncClientLanguage($user);
-    $result = vpnhoodiap_sessionBody($user, (string) $app['store']);
+    $result = vpnhoodiap_sessionBody($user, (string) $app['store'], $repo->identityId('whmcs', (string) $outcome['whmcsUser']->id));
     $service->revokeIfPasswordChanged($outcome['whmcsUser'], $result['accessToken']);
     return [201, $result];
 }
@@ -370,7 +379,7 @@ function vpnhoodiap_passwordChallengeForm(IapRepository $repo, array $request): 
     $user = $service->signInToModuleAccount($outcome['whmcsUser']);
     vpnhoodiap_syncClientLanguage($user);
 
-    $result = vpnhoodiap_sessionBody($user, (string) $app['store']);
+    $result = vpnhoodiap_sessionBody($user, (string) $app['store'], $repo->identityId('whmcs', (string) $outcome['whmcsUser']->id));
     $service->revokeIfPasswordChanged($outcome['whmcsUser'], $result['accessToken']);
     if ($outcome['newBackupCode'] !== null) {
         $result['newBackupCode'] = $outcome['newBackupCode'];
@@ -394,9 +403,9 @@ function vpnhoodiap_syncClientLanguage(array $user): void
  * home store, taken from the app it signed in with: the session remembers it so
  * GET /v1/account can prefer the subscription that store bills (lifecycle §8).
  */
-function vpnhoodiap_sessionBody(array $user, ?string $store): array
+function vpnhoodiap_sessionBody(array $user, ?string $store, ?int $identityId = null): array
 {
-    $session = (new SessionService())->issue((int) $user['id'], $store);
+    $session = (new SessionService())->issue((int) $user['id'], $store, $identityId);
     // Identity only — what this device may now do; expiresAt stays on the wire, null. Who the
     // person is (email, name) belongs to GET /v1/account and is read from there: an address here
     // would be a second copy of a MUTABLE value, frozen at sign-in and stale the day it is changed.
