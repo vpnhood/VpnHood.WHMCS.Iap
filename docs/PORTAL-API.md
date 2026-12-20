@@ -261,7 +261,8 @@ provider sign-in joins a customer account that existed *before* it, the account 
 one whose owner signs in to the portal with the proven address; if that owner never
 confirmed it, the portal first takes back everything a stranger who registered the
 address may hold: a new password nobody knows; its sessions, second factor, security
-question and sign-in links gone; the app accounts on that account signed out (but the
+question and sign-in links gone (but a link of a provider account that has that address,
+verified by its provider); the app accounts on that account signed out (but the
 device buying or signing in now, when its Google or Apple sign-in with that address
 opened the session), their restore keys gone, those that sign-in does not vouch for
 taken off it, and the rest left with their Google or Apple sign-ins of that address

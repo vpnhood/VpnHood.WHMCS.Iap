@@ -96,7 +96,8 @@ person may hold is taken back:
 
 - the login gets a new random password nobody knows; its website sessions and remember-me
   cookies end, and its two-factor authentication, security question and sign-in links
-  (Sign in with Google and the like) are removed;
+  (Sign in with Google and the like) are removed, but a link whose Google account has that
+  address, verified by Google, stays: only the mailbox's owner could have made it;
 - the app accounts on that account, and any signed in with the login's password, are signed
   out, but for the device buying or signing in now when its Google or Apple sign-in with
   that address opened its session; they lose their restore keys; all but the ones that

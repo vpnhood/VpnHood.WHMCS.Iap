@@ -8,8 +8,9 @@
  *      a sign-in link, a contact, a user, a pending invitation, their own contact address, a
  *      password session with a restore key and pending challenges, another app account on the
  *      client): a Google sign-in joins the password's app account and its purchase secures the
- *      login. All of that is gone, the buying session stays open, the purchase delivers, WHMCS
- *      mails one password-reset link, and the address reads confirmed;
+ *      login. All of that is gone, but the sign-in links of the Google account that has the
+ *      proven address; the buying session stays open, the purchase delivers, WHMCS mails one
+ *      password-reset link, and the address reads confirmed;
  *   2. that link sets a new password, which signs in, and the codes page shows the code;
  *   3. an unconfirmed owner signs in to the app by its password, gets its account and a code; a
  *      Google sign-in secures the login, and the old password fails in the app; a session issued
@@ -399,6 +400,15 @@ try {
     localAPI('UpdateClient', ['clientid' => $heldClientId, 'email' => $strangerAddress, 'skipvalidation' => true]);
     Capsule::table('tblauthn_account_links')->insert(['provider' => 'Google', 'remote_user_id' => "stranger-$marker",
         'user_id' => (int) $held->id, 'client_id' => null, 'created_at' => $now, 'updated_at' => $now]);
+    // links of Google accounts: the owner's own (its claims as JSON, and as WHMCS's model saves a claims string), one of
+    // another address, and one whose address Google did not verify
+    $ownClaims = json_encode(['sub' => "own-$marker", 'email' => strtolower($heldEmail), 'email_verified' => true]);
+    foreach (["own-$marker" => $ownClaims, "own-model-$marker" => json_encode($ownClaims),
+        "stranger-google-$marker" => json_encode(['email' => $strangerAddress, 'email_verified' => true]),
+        "stranger-unverified-$marker" => json_encode(['email' => $heldEmail, 'email_verified' => false])] as $subject => $metadata) {
+        Capsule::table('tblauthn_account_links')->insert(['provider' => 'google_signin', 'remote_user_id' => $subject,
+            'user_id' => (int) $held->id, 'client_id' => null, 'metadata' => $metadata, 'created_at' => $now, 'updated_at' => $now]);
+    }
     // the stranger's own password sign-in to the app, and another app account on the client
     $handle = $repo->createUserForWhmcsClient((string) $held->id, $heldEmail, false, 'Stranger', $heldClientId);
     $strangerToken = (new SessionService($repo))->issue((int) $handle['id'])['token'];
@@ -457,7 +467,10 @@ try {
         ? ok('the remember-me token is gone') : bad('the remember-me token is still there');
     !$held->hasTwoFactorAuthEnabled() ? ok('the second factor is gone') : bad('the second factor is still on');
     (int) $held->security_question_id === 0 ? ok('the security question is gone') : bad('the security question is still set');
-    !Capsule::table('tblauthn_account_links')->where('user_id', $held->id)->exists() ? ok('the sign-in link is gone') : bad('the sign-in link is still there');
+    $linksLeft = Capsule::table('tblauthn_account_links')->where('user_id', $held->id)->orderBy('id')->pluck('remote_user_id')->all();
+    $linksLeft === ["own-$marker", "own-model-$marker"]
+        ? ok('the sign-in links are gone, but those of the Google account that has the proven address')
+        : bad('the sign-in links left are not the owner\'s own: ' . json_encode($linksLeft));
     !Capsule::table('tblusers_clients')->where('client_id', $heldClientId)->where('auth_user_id', $guestId)->exists()
         ? ok('the user on the account is removed') : bad('the user on the account is still there');
     !Capsule::table('tblcontacts')->where('userid', $heldClientId)->exists() ? ok('the contact is dropped') : bad('the contact is still there');
@@ -963,6 +976,9 @@ try {
     localAPI('UpdateClient', ['clientid' => $earlyClientId, 'email' => "attach-early-stranger-$marker@vpnhood.test", 'skipvalidation' => true]);
     Capsule::table('tblauthn_account_links')->insert(['provider' => 'Google', 'remote_user_id' => "stranger-early-$marker",
         'user_id' => (int) $early->id, 'client_id' => null, 'created_at' => $now, 'updated_at' => $now]);
+    Capsule::table('tblauthn_account_links')->insert(['provider' => 'google_signin', 'remote_user_id' => "own-early-$marker",
+        'user_id' => (int) $early->id, 'client_id' => null, 'metadata' => json_encode(['email' => $earlyEmail, 'email_verified' => true]),
+        'created_at' => $now, 'updated_at' => $now]);
     logActivity(AccountService::SECURED_LINE . $early->id . '; its unconfirmed password, sessions, second factor and security question'
         . ' were replaced and the address marked confirmed', $earlyClientId);
     $earlyResetsBefore = count(mailedResetLinks($earlyEmail));
@@ -974,6 +990,8 @@ try {
         : bad('the earlier securing\'s account was not closed as expected: ' . json_encode($closed));
     $repo->getUser((int) $earlyAccount['id'])['client_id'] !== null && $repo->getUser((int) $earlyOther['id'])['client_id'] === null
         ? ok('…keeping the app account its Google sign-in vouches for, taking the other off') : bad('the wrong app account was kept');
+    Capsule::table('tblauthn_account_links')->where('remote_user_id', "own-early-$marker")->exists()
+        ? ok('…keeping the sign-in link of the Google account that has the login\'s address') : bad('the owner\'s own sign-in link was removed');
     loginOf($earlyEmail)->verifyPassword($earlyPassword) && loginOf($earlyEmail)->emailVerified()
         ? ok('…leaving its password and confirmation as they are') : bad('the earlier securing\'s password or confirmation changed');
     sleep(2);
@@ -1006,7 +1024,7 @@ try {
     }
     Capsule::table('mod_vpnhood_iap_restore_credentials')->where('credential_id', 'like', "$marker-%")->delete();
     Capsule::table('mod_vpnhood_iap_login_challenges')->where('token_hash', hash('sha256', "$marker-challenge"))->delete();
-    Capsule::table('tblauthn_account_links')->whereIn('remote_user_id', ["stranger-$marker", "stranger-early-$marker"])->delete();
+    Capsule::table('tblauthn_account_links')->where('remote_user_id', 'like', "%-$marker")->delete();
     Capsule::table('mod_vpnhood_iap_purchases')->where('app_id', $appId)->delete();
     Capsule::table('mod_vpnhood_iap_products')->where('app_id', $appId)->delete();
     Capsule::table('mod_vpnhood_iap_apps')->where('id', $appId)->delete();

@@ -266,8 +266,9 @@ class AccountService
     /**
      * The login's account closed to everyone but its owner, apart from its password and
      * confirmation (secureLogin's own steps):
-     *  - its sign-in links (Sign in with Google and the like), the client's too, and the app's
-     *    pending password challenges go;
+     *  - its sign-in links (Sign in with Google and the like), the client's too, go, but a link
+     *    of the login whose provider account has the proven address (removeOthersSignInLinks);
+     *    the app's pending password challenges go;
      *  - the app accounts on the client being attached, and any carrying the login's password
      *    sign-in, lose their sessions (but the attaching request's, when a Google or Apple sign-in
      *    with the proven address opened it), restore keys and their challenges; those but the
@@ -283,18 +284,56 @@ class AccountService
         string $provenAddress, ?int $keepSessionId): array
     {
         $loginId = (int) $login->id;
-        // a link left behind would still sign a provider account in (erased as an account deletion erases them)
-        $links = Capsule::table('tblauthn_account_links')->where('user_id', $loginId);
-        if ($clientId > 0) {
-            $links->orWhere('client_id', $clientId);
-        }
-        $removed = ['signInLinks' => $links->delete(), 'passwordChallenges' => $repo->deleteLoginChallenges($loginId)];
+        $removed = ['signInLinks' => $this->removeOthersSignInLinks($loginId, $clientId, $provenAddress),
+            'passwordChallenges' => $repo->deleteLoginChallenges($loginId)];
         $removed += $repo->closeAppAccounts($loginId, $clientId, $retainedUserIds, $provenAddress, $keepSessionId);
         if ($clientId > 0) {
             $removed += $this->closeClientToOthers($clientId, $loginId, $provenAddress);
         }
 
         return $removed;
+    }
+
+    /**
+     * Removes the login's sign-in links, and the client's: a link left behind would still sign
+     * its provider account in (erased as an account deletion erases them). A link of the login
+     * stays when its provider account has the proven address, verified by the provider: only the
+     * mailbox's owner could have made it, and without it the owner's own sign-in on the website
+     * would stop working.
+     *
+     * @return int the links removed
+     */
+    private function removeOthersSignInLinks(int $loginId, int $clientId, string $provenAddress): int
+    {
+        $links = Capsule::table('tblauthn_account_links')->where('user_id', $loginId);
+        if ($clientId > 0) {
+            $links->orWhere('client_id', $clientId);
+        }
+        $others = [];
+        foreach ($links->get(['id', 'user_id', 'metadata']) as $link) {
+            if ((int) $link->user_id !== $loginId || !self::linkHasAddress((string) $link->metadata, $provenAddress)) {
+                $others[] = (int) $link->id;
+            }
+        }
+
+        return $others === [] ? 0 : Capsule::table('tblauthn_account_links')->whereIn('id', $others)->delete();
+    }
+
+    /**
+     * Whether a sign-in link's provider account has this address, verified by the provider. The
+     * link's metadata holds the provider's claims as JSON, or as JSON inside a JSON string where
+     * a claims string was saved through WHMCS's model.
+     */
+    private static function linkHasAddress(string $metadata, string $address): bool
+    {
+        $claims = json_decode($metadata, true);
+        if (is_string($claims)) {
+            $claims = json_decode($claims, true);
+        }
+
+        return is_array($claims) && is_string($claims['email'] ?? null)
+            && in_array($claims['email_verified'] ?? null, [true, 'true'], true)
+            && IapRepository::sameAddress($claims['email'], $address);
     }
 
     /**
