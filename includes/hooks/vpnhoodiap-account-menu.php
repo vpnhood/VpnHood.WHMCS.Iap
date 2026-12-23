@@ -1,7 +1,8 @@
 <?php
 
 /**
- * VpnHood! IAP — "Delete my account" in the client area's account menus.
+ * VpnHood! IAP — the client area's ways to the module's two pages: "Delete my account" in the
+ * account menus, and "Your premium codes" in the Services menu and the home page's products panel.
  *
  * The deletion page (index.php?m=vpnhoodiap&action=delete-account) is an addon page,
  * and WHMCS links an addon page from nowhere by itself: a customer who signed up on
@@ -50,5 +51,43 @@ add_hook('ClientAreaPrimarySidebar', 200, function ($primarySidebar) {
         vpnhoodiap_addDeleteAccountItem($primarySidebar->getChild('Account') ?? $primarySidebar->getChild('My Account'));
     } catch (\Throwable $e) {
         logModuleCall('vpnhoodiap', 'hook.accountSidebar', '', $e->getMessage(), '');
+    }
+});
+
+/*
+ * "Your premium codes" (index.php?m=vpnhoodiap&action=codes), where a code from a reseller, a gift or
+ * another email's purchase is added to the account, and so reaches the devices signed in to it, an
+ * iPhone too, which takes no typed code. A customer who signed up on the website to add one found
+ * no way to the page (2026-12-22), so it goes where codes are looked for: the Services menu, after
+ * My Services, and the foot of the home page's products panel, where a reseller's buyer, who has
+ * ordered nothing from us, reads that there is nothing yet.
+ */
+add_hook('ClientAreaPrimaryNavbar', 200, function ($primaryNavbar) {
+    try {
+        $services = $primaryNavbar->getChild('Services');
+        if ($services === null || \Menu::context('client') === null || $services->getChild('Your premium codes') !== null) {
+            return;
+        }
+        $myServices = $services->getChild('My Services');
+        $services->addChild('Your premium codes', [
+            'label' => 'Your premium codes',
+            'uri' => 'index.php?m=vpnhoodiap&action=codes',
+            'order' => $myServices !== null ? $myServices->getOrder() + 1 : 15,
+        ]);
+    } catch (\Throwable $e) {
+        logModuleCall('vpnhoodiap', 'hook.servicesMenu', '', $e->getMessage(), '');
+    }
+});
+
+add_hook('ClientAreaHomepagePanels', 200, function ($homePagePanels) {
+    try {
+        $panel = $homePagePanels->getChild('Active Products/Services');
+        if ($panel === null) {
+            return;
+        }
+        $panel->setFooterHtml(trim((string) $panel->getFooterHtml() . ' '
+            . '<a href="index.php?m=vpnhoodiap&action=codes">Have a premium code? Add it to your account</a>'));
+    } catch (\Throwable $e) {
+        logModuleCall('vpnhoodiap', 'hook.productsPanel', '', $e->getMessage(), '');
     }
 });

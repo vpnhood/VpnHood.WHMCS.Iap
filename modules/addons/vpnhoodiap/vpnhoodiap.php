@@ -727,12 +727,28 @@ function vpnhoodiap_clientareaCodes(): array
                         . 'who has it, and a device already using it keeps it until it expires.';
             } elseif ($do === 'import') {
                 // PUT semantics: this deliberate form submission fills or replaces the account's
-                // one upload slot. Nothing is proved here — the access server settles at use time
-                // whether the code works.
-                $keyService->setAccessCode($keyUser, (string) ($_POST['accessCode'] ?? ''));
-                $notice = 'The code was saved to your account. Which code your devices are handed is '
-                    . 'decided fresh each time they check in — anything you are paying for right now '
-                    . 'comes first.';
+                // one upload slot. Only the code's shape is checked, as PUT /account/access-code
+                // checks it — the access server settles at use time whether the code works.
+                $accessCode = IapRepository::normalizeAccessCode((string) ($_POST['accessCode'] ?? ''));
+                if ($accessCode === null) {
+                    throw new \RuntimeException("That doesn't look like a premium code. Please check it and try again.");
+                }
+                // The slot lives on the app-side account row, which a customer who has only used
+                // the website doesn't have yet: the code would be dropped while the page said it was
+                // saved. Make the row as the app's password sign-in would, so their first sign-in in
+                // the app finds this same row, and the code with it.
+                if ((int) $keyUser['id'] === 0) {
+                    require_once __DIR__ . '/lib/Auth/PasswordSignInService.php';
+                    $owner = $repo->clientOwnerUser($clientId);
+                    if ($owner === null) {
+                        throw new \RuntimeException('Your code could not be saved. Please contact support.');
+                    }
+                    $keyUser = (new \WHMCS\Module\Addon\VpnHoodIap\Auth\PasswordSignInService($repo))
+                        ->signInToModuleAccount($owner);
+                }
+                $keyService->setAccessCode($keyUser, $accessCode);
+                $notice = 'Your code was added. Your signed-in devices pick it up the next time they check in, '
+                    . "unless you're paying for a plan right now, which always comes first.";
             } elseif ($do === 'remove-import') {
                 if (($_POST['confirm'] ?? '') !== 'yes') {
                     throw new \RuntimeException('Please tick the confirmation box to remove your saved code.');
@@ -761,6 +777,12 @@ function vpnhoodiap_clientareaCodes(): array
             // No "active" badge: there is no stored selection to show. What each
             // row carries is the one thing the panel decides — whether the ranking may pick it.
             $codes = $keyService->webKeysForUser($keyUser);
+            // shown as the app shows a code, four characters a group (AccessCodeUtils.Format)
+            foreach ($codes as &$code) {
+                $normalized = IapRepository::normalizeAccessCode((string) $code['accessCode']);
+                $code['display'] = $normalized === null ? (string) $code['accessCode'] : implode('-', str_split($normalized, 4));
+            }
+            unset($code);
         } catch (\Throwable $e) {
             logModuleCall('vpnhoodiap', 'clientarea.codes', (string) $clientId, $e->getMessage(), '');
             $error = $error !== '' ? $error : 'Your codes could not be listed right now. Please try again later.';
@@ -778,6 +800,8 @@ function vpnhoodiap_clientareaCodes(): array
             'notice' => $notice,
             'csrf'   => $_SESSION['vpnhoodiap_ca_csrf'],
             'codes'  => $codes,
+            // "Keep for later" exists for a bought code only, and so does the note about it
+            'hasBought' => array_filter($codes, fn (array $code) => !$code['uploaded']) !== [],
         ],
     ];
 }

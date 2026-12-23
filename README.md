@@ -47,7 +47,9 @@ sequenceDiagram
    refunds through the same WHMCS-native paths (pay renewal invoice / `ModuleSuspend` /
    `ModuleTerminate`).
 4. **Client area** — a codes page in the WHMCS client area lets signed-in customers
-   view and manage the access codes their account holds.
+   view and manage the access codes their account holds, and add one: a code from a
+   reseller, a gift or another email's purchase, which then reaches every device signed in
+   to the account. The Services menu and the home page's products panel link it.
 
 ## Accounts & access codes
 

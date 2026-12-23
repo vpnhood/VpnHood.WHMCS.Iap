@@ -512,7 +512,8 @@ try {
     $owner->signIn($heldEmail, $buyerPassword) ? ok('the new password signs in on the website') : bad('the new password does not sign in');
     $codesBody = '';
     ($page = $owner->codesPage($codesBody)) === 'codes' ? ok('the codes page opens') : bad("the codes page did not open: $page");
-    $accessCode !== '' && str_contains($codesBody, htmlspecialchars($accessCode, ENT_QUOTES))
+    // shown as the app shows a code, in groups of four
+    $accessCode !== '' && str_contains($codesBody, htmlspecialchars(implode('-', str_split($accessCode, 4)), ENT_QUOTES))
         ? ok('the codes page shows the purchase\'s code') : bad('the codes page does not show the purchase\'s code');
 
     // -- 3. an unconfirmed owner in the app by its password ---------------------------------------------

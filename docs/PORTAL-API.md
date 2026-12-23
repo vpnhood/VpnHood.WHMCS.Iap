@@ -484,6 +484,11 @@ the only thing that leaves is the upload slot's previous occupant.
   strings are one credential, so the slot's copy and the owned service simply agree. What
   the account then serves is a separate question, answered by `GET /v1/account`: the slot
   outranks everything nobody is being billed for, and nothing that is.
+- **The client area's codes page fills the same slot** ("Add a code", `index.php?m=vpnhoodiap&action=codes`),
+  by the same rules: the code's shape is checked, never its existence. A customer who has only
+  used the website has no app-side account row yet, and the slot lives on that row, so the page
+  makes it as the password grant would (`signInToModuleAccount` for the client's owner login):
+  their first password sign-in in the app finds that same row, and the code with it.
 - **Emptying the slot removes the uploaded code account-wide.** The same PUT is idempotent.
   Every signed-in device applies the change on its next successful account refresh.
   Emptying deletes only the account's copy — the bearer code itself keeps working and may
